@@ -138,7 +138,42 @@ WebDevDock/
 
 ### Windows (`.exe` NSIS Installer)
 1. Unduh atau build **`WebDevDock_0.1.0_x64-setup.exe`**.
-2. Jalankan installer — otomatis memasang aplikasi, seluruh runtime terpaket (*Nginx, Multi-PHP 7.4–8.4, Composer, Node.js, SSL-CA, phpMyAdmin auto-login*), serta **Desktop Icon Launcher** (`WebDevDock.lnk`).
+2. Jalankan installer — otomatis memasang aplikasi secara *per-user* (`%LOCALAPPDATA%\WebDevDock\`), seluruh runtime terpaket (*Nginx, Multi-PHP 7.4–8.4, Composer, Node.js, SSL-CA, phpMyAdmin auto-login*), serta **Desktop Icon Launcher** (`%USERPROFILE%\Desktop\WebDevDock.lnk`).
+
+#### Struktur Folder Hasil Instalasi Windows
+```text
+%LOCALAPPDATA%\WebDevDock\                  # Lokasi instalasi default (installMode: currentUser)
+├── webdevdock.exe                          # Aplikasi desktop native (Rust + Tauri v2)
+├── uninstall.exe                           # Uninstaller NSIS (otomatis menghapus shortcut Desktop)
+└── bundle-runtime\
+    └── windows\                            # Workspace runtime portabel bawaan
+        ├── nginx\                          # Nginx + OpenSSL-Win64
+        │   ├── nginx.exe
+        │   ├── conf\
+        │   │   ├── nginx.conf
+        │   │   └── sites-enabled\
+        │   │       └── phpmyadmin.conf     # VHost portabel (relative root & SSL, PHP 8.2 :9082)
+        │   ├── logs\                       # access.log & error.log (dibuat bersih saat runtime)
+        │   └── temp\
+        ├── php\                            # Multi-PHP FastCGI (127.0.0.1:9074 - 9084)
+        │   ├── php74\                      # php.exe, php-cgi.exe, php.ini, ext\
+        │   ├── php80\
+        │   ├── php81\
+        │   ├── php82\                      # Engine utama phpMyAdmin (:9082)
+        │   ├── php83\
+        │   └── php84\
+        ├── bin\                            # Utilitas CLI portabel
+        │   ├── composer.phar & composer.bat
+        │   ├── cacert.pem                  # Bundle CA sertifikat untuk curl/PHP SSL
+        │   └── nodejs\                     # Node.js v25 + npm / npx portabel
+        ├── ssl-ca\                         # Template konfigurasi & penyimpanan Root CA lokal
+        ├── config\
+        │   └── webdevdock-settings.json    # Pengaturan aplikasi, startup, UI & kredensial DB (otomatis dibuat)
+        └── www\                            # Direktori proyek bawaan (dapat diarahkan ke folder lain di Settings)
+            └── phpmyadmin\                 # phpMyAdmin terpaket dengan config.inc.php auto-login
+
+%USERPROFILE%\Desktop\WebDevDock.lnk        # Shortcut Desktop Launcher (dibuat otomatis oleh NSIS hook)
+```
 
 ### Linux (`.deb` & `.AppImage`)
 - **Ubuntu / Debian (`.deb`)**:
