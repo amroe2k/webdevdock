@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+dist/
+
+# Rust / Tauri build artifacts & installers
+src-tauri/target/
+src-tauri/gen/
+src-tauri/bundle-runtime/
+src-tauri/workspace/
+dist-installers/
+dist-linux/
+*.AppImage
+*.deb
+*-setup.exe
+
+# Local runtime config / secrets
+webdevdock-settings.json
+.env
+.env.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

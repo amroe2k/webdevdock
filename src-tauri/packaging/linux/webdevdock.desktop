@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WebDevDock
+GenericName=Local Web Server Control Panel
+Comment=Portable Nginx, Multi-PHP, Node, Rust, Go & Database Control Panel
+Exec=webdevdock %U
+Icon=webdevdock
+Terminal=false
+Categories=Development;WebDevelopment;Utility;
+Keywords=nginx;php;laravel;nodejs;database;ssl;local-server;
+StartupNotify=true
+StartupWMClass=WebDevDock

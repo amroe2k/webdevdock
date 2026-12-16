@@ -1,0 +1,24 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "category": "DeveloperTool",
+    "shortDescription": "Portable Nginx, Multi-PHP & Multi-Runtime Control Panel",
+    "longDescription": "WebDevDock is a cross-platform portable desktop control panel for managing Nginx, Multi-PHP (7.4-8.4), Node.js, React, Astro, Go, Rust, Databases, and Auto-SSL .test domains.",
+    "resources": {
+      "bundle-runtime/linux": "bundle-runtime/linux"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "libayatana-appindicator3-1", "libssl3"],
+        "desktopTemplate": "packaging/linux/webdevdock.desktop",
+        "files": {
+          "/usr/share/webdevdock/install-desktop-icon.sh": "packaging/linux/install-desktop-icon.sh"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}
