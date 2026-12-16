@@ -38,28 +38,28 @@
 
 WebDevDock dirancang dengan antarmuka desktop **3 Tab** yang ringkas, responsif (*zero-lag*), dan pas di layar `1440×900` tanpa scrollbar vertikal yang mengganggu.
 
-### 🛠️ Tab 1 — Development
-- **⚡ 1-Klik `Start All` / `Stop All`**: Menyalakan atau menghentikan **Nginx + PHP FastCGI** sekaligus secara cerdas (tersedia juga di **System Tray**).
-- **🚀 Auto-Start pada Startup**: Otomatis menyalakan Nginx & PHP FastCGI di background thread saat aplikasi dibuka dengan 3 mode PHP:
+### Tab 1 — Development
+- **1-Klik `Start All` / `Stop All`**: Menyalakan atau menghentikan **Nginx + PHP FastCGI** sekaligus secara cerdas (tersedia juga di **System Tray**).
+- **Auto-Start pada Startup**: Otomatis menyalakan Nginx & PHP FastCGI di background thread saat aplikasi dibuka dengan 3 mode PHP:
   - **Smart Auto-Detect** *(Default)* — memindai proyek di folder `www/` + otomatis menyertakan PHP `8.2` untuk phpMyAdmin agar hemat RAM.
   - **Custom Versions** — memilih manual versi PHP (`7.4`–`8.4`) yang selalu aktif.
   - **All Installed** — menyalakan seluruh versi PHP yang terpasang.
-- **🗄️ phpMyAdmin Auto-Login**: Terpaket langsung di dalam bundle installer dan langsung masuk ke dashboard database tanpa halaman login, membaca kredensial dinamis dari konfigurasi WebDevDock.
-- **🧰 Quick Launch Database Tools & Logs**: Akses 1-klik ke **Navicat**, **MongoDB Compass**, **DBeaver**, serta viewer **Nginx Error / Access Logs**.
-- **🔧 Development Ecosystem & CLI Tools**: Deteksi real-time **PHP CLI**, **Composer**, **Node.js**, **NPM / Vite**, serta akses **System Environment Variables (Administrator)** untuk mengatur `PATH` sistem Windows.
+- **phpMyAdmin Auto-Login**: Terpaket langsung di dalam bundle installer dan langsung masuk ke dashboard database tanpa halaman login, membaca kredensial dinamis dari konfigurasi WebDevDock.
+- **Quick Launch Database Tools & Logs**: Akses 1-klik ke **Navicat**, **MongoDB Compass**, **DBeaver**, serta viewer **Nginx Error / Access Logs**.
+- **Development Ecosystem & CLI Tools**: Deteksi real-time **PHP CLI**, **Composer**, **Node.js**, **NPM / Vite**, serta akses **System Environment Variables (Administrator)** untuk mengatur `PATH` sistem Windows.
 
-### 📊 Tab 2 — System Metrics
-- **📈 Native Rust Telemetry (`sysinfo`)**: Monitoring live **CPU Load**, **RAM**, **Disk Workspace**, **System Uptime**, dan **Network Speed** dengan **Switch ON/OFF** langsung di header kartu.
-- **🗃️ Database Service Controller**: Start / Stop layanan **MySQL**, **PostgreSQL**, dan **MongoDB** lintas OS (Windows SCM / UAC & Linux `systemd` / `pkexec`).
-- **🐘 Multi-PHP FastCGI Manager (`7.4` – `8.4`)**: Jalankan beberapa versi PHP secara bersamaan di port terpisah (`127.0.0.1:9074`–`9084`) lengkap dengan editor **`php.ini`** bawaan.
+### Tab 2 — System Metrics
+- **Native Rust Telemetry (`sysinfo`)**: Monitoring live **CPU Load**, **RAM**, **Disk Workspace**, **System Uptime**, dan **Network Speed** dengan **Switch ON/OFF** langsung di header kartu.
+- **Database Service Controller**: Start / Stop layanan **MySQL**, **PostgreSQL**, dan **MongoDB** lintas OS (Windows SCM / UAC & Linux `systemd` / `pkexec`).
+- **Multi-PHP FastCGI Manager (`7.4` – `8.4`)**: Jalankan beberapa versi PHP secara bersamaan di port terpisah (`127.0.0.1:9074`–`9084`) lengkap dengan editor **`php.ini`** bawaan.
 
-### 📁 Tab 3 — Projects
-- **🗂️ Manajemen Proyek Cerdas (Paging 8 Data)**: Tampilan **Compact View** (4×2) & **Full View**, pencarian instan, status Git branch (zero-spawn `.git/HEAD` reader), deteksi framework otomatis (*Laravel, CodeIgniter 3/4, WordPress, Slim 4, Next.js, React/Vite, Astro, Vue.js, Rust, Go, Static HTML*), serta pemilihan **Custom Folder `www/`** secara bebas.
-- **🔄 Multi-Service & Multi-Runtime Process Manager**:
+### Tab 3 — Projects
+- **Manajemen Proyek Cerdas (Paging 8 Data)**: Tampilan **Compact View** (4×2) & **Full View**, pencarian instan, status Git branch (zero-spawn `.git/HEAD` reader), deteksi framework otomatis (*Laravel, CodeIgniter 3/4, WordPress, Slim 4, Next.js, React/Vite, Astro, Vue.js, Rust, Go, Static HTML*), serta pemilihan **Custom Folder `www/`** secara bebas.
+- **Multi-Service & Multi-Runtime Process Manager**:
   - Mendukung proyek single-app (**Next.js, React/Vite, Astro, Node.js, Go, Rust**) maupun **monorepo multi-upstream** (menyalakan backend API + seluruh sub-app frontend sesuai `proxy_pass` Nginx vhost dalam 1 klik, serta menunggu hingga port utama benar-benar siap untuk mencegah *502 Bad Gateway*).
   - Mendukung **Cargo Workspace multi-binary** dengan fast-path binary rilis (`target/release/`) & auto-inject PATH toolchain GNU.
-- **🛡️ Safe Delete Proyek**: Menghentikan seluruh proses & port aktif, menghapus vhost `.conf` sebelum folder, membersihkan file `.git` *read-only*, menghapus entri domain dari `hosts` secara presisi, dan melakukan reload Nginx.
-- **⚙️ Konfigurasi Persisten & Editor Bawaan**: Edit file `hosts`, vhost `.conf`, dan `php.ini` langsung di dalam aplikasi dengan validasi `nginx -t` + rollback otomatis. Semua pengaturan & preferensi tersimpan otomatis saat dialog ditutup.
+- **Safe Delete Proyek**: Menghentikan seluruh proses & port aktif, menghapus vhost `.conf` sebelum folder, membersihkan file `.git` *read-only*, menghapus entri domain dari `hosts` secara presisi, dan melakukan reload Nginx.
+- **Konfigurasi Persisten & Editor Bawaan**: Edit file `hosts`, vhost `.conf`, dan `php.ini` langsung di dalam aplikasi dengan validasi `nginx -t` + rollback otomatis. Semua pengaturan & preferensi tersimpan otomatis saat dialog ditutup.
 
 ---
 
