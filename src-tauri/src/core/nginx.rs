@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::config::WorkspacePaths;
+use crate::core::ssl;
 use crate::models::ActionResult;
 use crate::platform;
 
@@ -100,6 +101,11 @@ fn read_recent_error_log(ws: &WorkspacePaths) -> String {
 }
 
 pub fn test_config(ws: &WorkspacePaths) -> Result<(), String> {
+    let _ = ssl::ensure_all_vhost_ssl_certs(ws);
+    test_config_raw(ws)
+}
+
+pub fn test_config_raw(ws: &WorkspacePaths) -> Result<(), String> {
     let nginx_bin = resolve_nginx_binary(ws)?;
     let _ = fs::create_dir_all(ws.nginx_dir.join("logs"));
     let _ = fs::create_dir_all(ws.nginx_dir.join("temp"));
@@ -305,6 +311,26 @@ pub fn reload_nginx(ws: &WorkspacePaths) -> Result<String, String> {
     {
         if try_windows_task("ReloadNginx") {
             return Ok("Konfigurasi Nginx berhasil di-reload (Task Scheduler).".to_string());
+        }
+        let exe_esc = nginx_bin.to_string_lossy().replace('\'', "''");
+        let dir_esc = ws.nginx_dir.to_string_lossy().replace('\'', "''");
+        let cmd = format!(
+            "$p = Start-Process -FilePath '{exe_esc}' -ArgumentList @('-p','{dir_esc}','-s','reload') -WorkingDirectory '{dir_esc}' -WindowStyle Hidden -PassThru -Wait; exit $p.ExitCode"
+        );
+        if run_powershell_elevated(&cmd).is_ok() {
+            return Ok("Konfigurasi Nginx berhasil di-reload (Administrator).".to_string());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let bin_str = nginx_bin.to_string_lossy().to_string();
+        if let Ok((true, _, _)) = run_hidden_output(
+            Path::new("pkexec"),
+            &[&bin_str, "-p", &prefix, "-s", "reload"],
+            Some(&ws.nginx_dir),
+        ) {
+            return Ok("Konfigurasi Nginx berhasil di-reload (pkexec).".to_string());
         }
     }
 

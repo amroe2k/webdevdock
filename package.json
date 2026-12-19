@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "bundle:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-bundle.ps1",
+    "shortcut:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-desktop-shortcut.ps1",
     "bundle:linux": "bash scripts/build-linux-bundle.sh",
     "bundle:linux:docker": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-linux-docker.ps1"
   },

@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::config::WorkspacePaths;
-use crate::core::{nginx, php, projects};
+use crate::core::{nginx, php, projects, ssl};
 use crate::models::{ActionResult, SettingsV2};
 use crate::platform;
 
@@ -94,6 +94,9 @@ pub fn start_stack(
     start_nginx_flag: bool,
     start_php_flag: bool,
 ) -> ActionResult {
+    // Self-heal missing/in-www SSL certificates and sweep orphan vhosts first
+    let _ = ssl::ensure_all_vhost_ssl_certs(ws);
+
     let mut started_php = Vec::new();
     let mut already_php = Vec::new();
     let mut errors = Vec::new();

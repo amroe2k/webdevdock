@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
 use crate::config::WorkspacePaths;
-use crate::core::{nginx, proc_util, runner};
+use crate::core::{nginx, php, proc_util, runner, ssl};
 use crate::models::{ActionResult, Project};
 use crate::platform;
 
@@ -181,6 +181,14 @@ fn count_proxy_passes(vhost_content: &str) -> usize {
 }
 
 pub fn scan_projects(ws: &WorkspacePaths) -> Vec<Project> {
+    let actions = ssl::ensure_all_vhost_ssl_certs(ws);
+    if actions
+        .iter()
+        .any(|a| a.starts_with("Vhost yatim dihapus"))
+        && nginx::is_nginx_process_running()
+    {
+        let _ = nginx::reload_nginx(ws);
+    }
     let settings = ws.load_settings();
     let www_dir = ws.effective_www_dir(&settings);
     scan_projects_in(ws, &www_dir)
@@ -214,18 +222,26 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
         let env_path = folder.join(".env_origin");
         let vhost_path = ws.sites_enabled_dir.join(format!("{name}.conf"));
 
-        let mut is_configured = true;
+        let mut is_configured = false;
         let details = match fs::read_to_string(&env_path) {
             Ok(raw) => parse_env_file(&raw),
-            Err(_) => {
-                is_configured = false;
-                HashMap::new()
-            }
+            Err(_) => HashMap::new(),
         };
 
         let vhost_content = fs::read_to_string(&vhost_path).ok();
-        if vhost_content.is_none() {
-            is_configured = false;
+        if let Some(ref conf) = vhost_content {
+            let meta = ssl::parse_vhost_meta(conf);
+            let ssl_ok = match (&meta.ssl_cert_raw, &meta.ssl_key_raw) {
+                (Some(c), Some(k)) => {
+                    let crt_p = ssl::resolve_nginx_conf_relative_path(ws, c);
+                    let key_p = ssl::resolve_nginx_conf_relative_path(ws, k);
+                    let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &format!("{name}.test"));
+                    (crt_p.is_file() && key_p.is_file())
+                        || (canon_crt.is_file() && canon_key.is_file())
+                }
+                _ => false,
+            };
+            is_configured = ssl_ok;
         }
 
         let mut is_node = false;
@@ -319,7 +335,7 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
         }
         .to_string();
 
-        let php_version = details
+        let mut php_version = details
             .get("PHP_VERSION")
             .or_else(|| details.get("php_version"))
             .cloned()
@@ -354,24 +370,29 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
                     node_port = primary.to_string();
                 }
             }
-            let raw_php_digits: String = php_version
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            if !raw_php_digits.is_empty() {
-                if let Some(vhost_port) = extract_fastcgi_port(conf) {
-                    let mut vhost_ver = if vhost_port.starts_with("90") && vhost_port.len() == 4 {
-                        vhost_port[2..].to_string()
-                    } else {
-                        vhost_port
-                    };
-                    if vhost_ver == "9000" {
-                        vhost_ver = "74".to_string();
+
+            if let Some(vhost_port) = extract_fastcgi_port(conf) {
+                let mut vhost_ver = if vhost_port.starts_with("90") && vhost_port.len() == 4 {
+                    vhost_port[2..].to_string()
+                } else {
+                    vhost_port
+                };
+                if vhost_ver == "9000" {
+                    vhost_ver = "74".to_string();
+                }
+
+                let raw_php_digits: String = php_version
+                    .chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .collect();
+                if raw_php_digits.is_empty() {
+                    // Recover PHP version from active vhost when .env_origin was wiped by project deploy/update
+                    if framework == "PHP" && !vhost_ver.is_empty() {
+                        php_version = vhost_ver;
                     }
-                    if vhost_ver != raw_php_digits {
-                        php_config_mismatch = true;
-                        vhost_php_version = vhost_ver;
-                    }
+                } else if vhost_ver != raw_php_digits {
+                    php_config_mismatch = true;
+                    vhost_php_version = vhost_ver;
                 }
             }
         }
@@ -642,8 +663,215 @@ pub fn remove_dir_robust(project_path: &Path) -> Result<(), String> {
     ))
 }
 
-/// Safely deletes a project: stops its processes & ports, removes Nginx vhost,
-/// cleans up hosts entry and logs, deletes the folder, and reloads Nginx.
+fn normalize_compare_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let trimmed = s.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Finds all Nginx vhost `.conf` files across `sites-enabled` and `sites-disabled`
+/// that belong to `project_name` (by filename, `server_name`, or `root` path).
+pub fn collect_project_vhost_files(
+    ws: &WorkspacePaths,
+    project_name: &str,
+    project_path: &Path,
+) -> Vec<PathBuf> {
+    let mut matched = Vec::new();
+    let subdomain = format!("{project_name}.test");
+    let norm_proj = normalize_compare_path(project_path);
+    let norm_default_proj = normalize_compare_path(&ws.www_dir.join(project_name));
+
+    let mut search_dirs = ssl::all_sites_enabled_dirs(ws);
+    for dis in ssl::all_sites_disabled_dirs(ws) {
+        if !search_dirs.contains(&dis) {
+            search_dirs.push(dis);
+        }
+    }
+    if !search_dirs.contains(&ws.sites_enabled_dir) {
+        search_dirs.push(ws.sites_enabled_dir.clone());
+    }
+
+    for dir in search_dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            // Even if dir wasn't readable via read_dir, check direct path
+            let direct = dir.join(format!("{project_name}.conf"));
+            if direct.exists() && !matched.contains(&direct) {
+                matched.push(direct);
+            }
+            continue;
+        };
+
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !ext.eq_ignore_ascii_case("conf") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if matches!(
+                stem.to_lowercase().as_str(),
+                "phpmyadmin" | "webdevwin" | "dashboard"
+            ) {
+                continue;
+            }
+
+            let mut is_match = stem.eq_ignore_ascii_case(project_name)
+                || stem.eq_ignore_ascii_case(&subdomain);
+
+            if !is_match {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    let meta = ssl::parse_vhost_meta(&raw);
+                    if !meta.server_names.is_empty()
+                        && meta.server_names.iter().all(|sn| {
+                            sn.eq_ignore_ascii_case(&subdomain)
+                                || sn
+                                    .to_lowercase()
+                                    .ends_with(&format!(".{}", subdomain.to_lowercase()))
+                        })
+                    {
+                        is_match = true;
+                    }
+                    if !is_match {
+                        if let Some(ref root_raw) = meta.root_raw {
+                            let resolved = ssl::resolve_nginx_root_path(ws, root_raw);
+                            let norm_root = normalize_compare_path(&resolved);
+                            if (!norm_proj.is_empty()
+                                && (norm_root == norm_proj
+                                    || norm_root.starts_with(&format!("{norm_proj}/"))))
+                                || (!norm_default_proj.is_empty()
+                                    && (norm_root == norm_default_proj
+                                        || norm_root
+                                            .starts_with(&format!("{norm_default_proj}/"))))
+                            {
+                                is_match = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if is_match && !matched.contains(&path) {
+                matched.push(path);
+            }
+        }
+    }
+
+    matched
+}
+
+fn ensure_host_entry(hosts_file: &Path, subdomain: &str) -> Result<bool, String> {
+    let raw = fs::read_to_string(hosts_file).unwrap_or_default();
+    if raw.lines().any(|l| line_has_host(l, subdomain)) {
+        return Ok(false);
+    }
+
+    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut updated = raw.clone();
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push_str(line_ending);
+    }
+    updated.push_str(&format!("127.0.0.1 {subdomain}{line_ending}"));
+
+    if fs::write(hosts_file, updated.as_bytes()).is_ok() {
+        return Ok(true);
+    }
+
+    let tmp = std::env::temp_dir().join("webdevdock_hosts_add.tmp");
+    fs::write(&tmp, updated.as_bytes())
+        .map_err(|e| format!("Gagal membuat file hosts sementara: {e}"))?;
+
+    #[cfg(target_os = "windows")]
+    let elevated = {
+        let tmp_esc = tmp.to_string_lossy().replace('\'', "''");
+        let dst_esc = hosts_file.to_string_lossy().replace('\'', "''");
+        let ps = format!("Copy-Item -Path '{tmp_esc}' -Destination '{dst_esc}' -Force");
+        proc_util::run_powershell_elevated(&ps)
+    };
+
+    #[cfg(target_os = "linux")]
+    let elevated = {
+        let tmp_s = tmp.to_string_lossy().to_string();
+        let dst_s = hosts_file.to_string_lossy().to_string();
+        match proc_util::run_hidden_output(Path::new("pkexec"), &["cp", &tmp_s, &dst_s], None, None)
+        {
+            Ok((true, _, _)) => Ok(()),
+            Ok((false, _, err)) => Err(err),
+            Err(e) => Err(e),
+        }
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let elevated: Result<(), String> = Err("Unsupported OS for elevated hosts write".to_string());
+
+    let _ = fs::remove_file(&tmp);
+    elevated.map(|()| true)
+}
+
+pub fn build_nginx_vhost_conf(
+    subdomain: &str,
+    project_path: &Path,
+    canon_crt: &Path,
+    canon_key: &Path,
+    framework: &str,
+    is_php: bool,
+    php_port: &str,
+    node_port: &str,
+) -> String {
+    let effective_root = if is_php && project_path.join("public").join("index.php").is_file() {
+        project_path.join("public")
+    } else if framework == "Astro" && project_path.join("dist").is_dir() {
+        project_path.join("dist")
+    } else if !is_php
+        && !is_proxy_framework(framework)
+        && !project_path.join("index.html").is_file()
+        && project_path.join("dist").join("index.html").is_file()
+    {
+        project_path.join("dist")
+    } else {
+        project_path.to_path_buf()
+    };
+
+    let root_slash = ssl::to_nginx_slash_path(&effective_root);
+    let crt_slash = ssl::to_nginx_slash_path(canon_crt);
+    let key_slash = ssl::to_nginx_slash_path(canon_key);
+    let index_line = if is_php {
+        "index.php index.html index.htm"
+    } else {
+        "index.html index.htm"
+    };
+
+    let location_block = if is_proxy_framework(framework) && !node_port.trim().is_empty() {
+        format!(
+            "    location / {{\n        proxy_pass http://127.0.0.1:{port};\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection 'upgrade';\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_cache_bypass $http_upgrade;\n    }}",
+            port = node_port.trim()
+        )
+    } else if is_php {
+        format!(
+            "    location / {{\n        try_files $uri $uri/ /index.php?$query_string;\n    }}\n\n    location ~ \\.php(/|$) {{\n        fastcgi_split_path_info ^(.+\\.php)(/.*)$;\n        fastcgi_pass 127.0.0.1:{php_port};\n        fastcgi_index index.php;\n        include fastcgi_params;\n        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;\n        fastcgi_param PATH_INFO $fastcgi_path_info;\n    }}"
+        )
+    } else {
+        "    location / {\n        try_files $uri $uri/ /index.html =404;\n    }".to_string()
+    };
+
+    format!(
+        "# Redirect HTTP to HTTPS\nserver {{\n    listen 80;\n    server_name {subdomain};\n    return 301 https://$host$request_uri;\n}}\n\n# HTTPS server (Generated by WebDevDock)\nserver {{\n    listen 443 ssl;\n    http2 on;\n    server_name {subdomain};\n    root \"{root_slash}\";\n    index {index_line};\n    charset utf-8;\n\n    client_max_body_size 100M;\n\n    ssl_certificate     \"{crt_slash}\";\n    ssl_certificate_key \"{key_slash}\";\n\n    ssl_protocols       TLSv1.2 TLSv1.3;\n    ssl_ciphers         ECDHE+AESGCM:DHE+AESGCM:AES256+EECDH:AES256+EDH:!aNULL:!MD5;\n    ssl_prefer_server_ciphers off;\n\n{location_block}\n}}\n"
+    )
+}
+
+/// Safely deletes a project: stops its processes & ports, removes all matching Nginx vhost
+/// configs (across sites-enabled & sites-disabled), cleans up centralized SSL certs, hosts entry,
+/// logs, deletes the folder, sweeps any orphan vhosts, and reloads Nginx.
 pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
     let trimmed = name.trim();
     if !is_valid_project_name(trimmed) {
@@ -656,11 +884,15 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
 
     let settings = ws.load_settings();
     let active_www = ws.effective_www_dir(&settings);
-    let project_path = active_www.join(trimmed);
-    let conf_path = ws.sites_enabled_dir.join(format!("{trimmed}.conf"));
+    let mut project_path = active_www.join(trimmed);
+    if !project_path.exists() && ws.www_dir.join(trimmed).exists() {
+        project_path = ws.www_dir.join(trimmed);
+    }
+
+    let vhost_files = collect_project_vhost_files(ws, trimmed, &project_path);
     let subdomain = format!("{trimmed}.test");
 
-    if !project_path.exists() && !conf_path.exists() {
+    if !project_path.exists() && vhost_files.is_empty() {
         return ActionResult {
             success: false,
             implemented: true,
@@ -675,27 +907,43 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
         thread::sleep(Duration::from_millis(200));
     }
 
-    // 2. Remove Nginx vhost config BEFORE deleting folder (avoids broken SSL cert references)
+    // 2. Remove ALL matching Nginx vhost configs BEFORE deleting folder (avoids broken SSL/root references)
     let mut notes = Vec::new();
-    if conf_path.exists() {
-        if let Err(e) = fs::remove_file(&conf_path) {
+    let mut removed_vhosts = 0usize;
+    for conf_path in &vhost_files {
+        if let Err(e) = ssl::remove_file_robust(conf_path) {
             return ActionResult {
                 success: false,
                 implemented: true,
-                message: format!("Gagal menghapus konfigurasi vhost {}: {e}", conf_path.display()),
+                message: e,
             };
         }
-        notes.push("vhost dihapus");
+        removed_vhosts += 1;
+    }
+    if removed_vhosts > 0 {
+        notes.push(if removed_vhosts == 1 {
+            "vhost dihapus".to_string()
+        } else {
+            format!("{removed_vhosts} vhost dihapus")
+        });
     }
 
-    // 3. Remove tracked PID and log files
+    // 3. Remove centralized SSL certificate files for this project
+    let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &subdomain);
+    if canon_crt.exists() || canon_key.exists() {
+        let _ = ssl::remove_file_robust(&canon_crt);
+        let _ = ssl::remove_file_robust(&canon_key);
+        notes.push("SSL dibersihkan".to_string());
+    }
+
+    // 4. Remove tracked PID and log files
     let _ = fs::remove_file(ws.legacy_pm2_dir.join("pids").join(format!("{trimmed}.json")));
     for log_dir in [ws.legacy_pm2_dir.join("logs"), ws.state_dir.join("logs")] {
         let _ = fs::remove_file(log_dir.join(format!("{trimmed}-out.log")));
         let _ = fs::remove_file(log_dir.join(format!("{trimmed}-error.log")));
     }
 
-    // 4. Delete the project folder robustly (handles read-only .git pack files & retries)
+    // 5. Delete the project folder robustly (handles read-only .git pack files & retries)
     if project_path.exists() {
         if let Err(e) = remove_dir_robust(&project_path) {
             return ActionResult {
@@ -704,21 +952,22 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
                 message: e,
             };
         }
-        notes.push("folder dihapus");
+        notes.push("folder dihapus".to_string());
     }
 
-    // 5. Remove subdomain entry from OS hosts file (non-fatal if UAC cancelled)
+    // 6. Remove subdomain entry from OS hosts file (non-fatal if UAC cancelled)
     match remove_host_entry(&ws.hosts_file, &subdomain) {
-        Ok(true) => notes.push("hosts dibersihkan"),
+        Ok(true) => notes.push("hosts dibersihkan".to_string()),
         Ok(false) => {}
-        Err(_) => notes.push("hosts perlu dibersihkan manual (izin Admin ditolak)"),
+        Err(_) => notes.push("hosts perlu dibersihkan manual (izin Admin ditolak)".to_string()),
     }
 
-    // 6. Reload Nginx so the deleted site is dropped immediately
+    // 7. Sweep any remaining orphan vhosts & reload Nginx so deleted site is dropped immediately
+    let _ = ssl::ensure_all_vhost_ssl_certs(ws);
     if nginx::is_nginx_process_running() {
-        if nginx::test_config(ws).is_ok() {
-            let _ = nginx::reload_nginx(ws);
-            notes.push("Nginx direload");
+        match nginx::reload_nginx(ws) {
+            Ok(_) => notes.push("Nginx direload".to_string()),
+            Err(e) => notes.push(format!("peringatan reload Nginx: {e}")),
         }
     }
 
@@ -732,6 +981,238 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
         success: true,
         implemented: true,
         message: format!("Proyek '{trimmed}' berhasil dihapus{detail}."),
+    }
+}
+
+/// Standardizes / repairs an existing project's `.env_origin`, centralized SSL certificate
+/// (`<ca_dir>/sites/<name>.test.crt`), `hosts` entry, and Nginx vhost config.
+pub fn fix_project(
+    ws: &WorkspacePaths,
+    name: &str,
+    framework: &str,
+    php_version: &str,
+    node_port: &str,
+    db: &str,
+) -> ActionResult {
+    let trimmed = name.trim();
+    if !is_valid_project_name(trimmed) {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Nama proyek tidak valid atau dilindungi: '{trimmed}'."),
+        };
+    }
+
+    let settings = ws.load_settings();
+    let active_www = ws.effective_www_dir(&settings);
+    let project_path = active_www.join(trimmed);
+    if !project_path.is_dir() {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!(
+                "Folder proyek tidak ditemukan: {}",
+                project_path.display()
+            ),
+        };
+    }
+
+    let fw = if framework.trim().is_empty() {
+        "PHP"
+    } else {
+        framework.trim()
+    };
+    let php_digits: String = php_version.chars().filter(|c| c.is_ascii_digit()).collect();
+    let is_php = fw == "PHP" && !php_digits.is_empty() && php_version.trim() != "none";
+    let eff_php = if is_php {
+        php_digits.clone()
+    } else {
+        "none".to_string()
+    };
+    let php_dir = if is_php {
+        format!("php{php_digits}")
+    } else {
+        String::new()
+    };
+    let php_port = if is_php {
+        format!("90{php_digits}")
+    } else {
+        String::new()
+    };
+
+    let eff_db = match db.trim() {
+        "" | "none" => "",
+        other => other,
+    };
+    let eff_db_port = match eff_db {
+        "mysql" => settings.db_settings.mysql_port.to_string(),
+        "pgsql" => settings.db_settings.pgsql_port.to_string(),
+        "mongodb" => settings.db_settings.mongodb_port.to_string(),
+        _ => String::new(),
+    };
+
+    let subdomain = format!("{trimmed}.test");
+
+    // 1. Ensure centralized SSL cert exists in <ca_dir>/sites/<subdomain>.crt & .key
+    let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &subdomain);
+    if !canon_crt.is_file() || !canon_key.is_file() {
+        if let Err(e) = ssl::generate_cert_files(ws, &subdomain, &canon_crt, &canon_key, false) {
+            return ActionResult {
+                success: false,
+                implemented: true,
+                message: e,
+            };
+        }
+    }
+
+    // 2. Write .env_origin metadata
+    let env_body = format!(
+        "PROJECT_NAME={trimmed}\nSUBDOMAIN={subdomain}\nFRAMEWORK={fw}\nPHP_VERSION={eff_php}\nPHP_DIR={php_dir}\nPHP_PORT={php_port}\nNODE_PORT={}\nDB_CONNECTION={eff_db}\nDB_PORT={eff_db_port}\n",
+        node_port.trim()
+    );
+    if let Err(e) = fs::write(project_path.join(".env_origin"), env_body.as_bytes()) {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Gagal menulis .env_origin: {e}"),
+        };
+    }
+
+    // 3. Update or create Nginx vhost config pointing to centralized ssl-ca/sites
+    let _ = fs::create_dir_all(&ws.sites_enabled_dir);
+    let conf_path = ws.sites_enabled_dir.join(format!("{trimmed}.conf"));
+    let existing_conf = fs::read_to_string(&conf_path).ok();
+    let preserve_custom_multi_proxy = existing_conf
+        .as_deref()
+        .map(|c| is_proxy_framework(fw) && count_proxy_passes(c) > 1)
+        .unwrap_or(false);
+
+    let new_conf = if preserve_custom_multi_proxy {
+        ssl::rewrite_vhost_ssl_directives(
+            existing_conf.as_deref().unwrap_or_default(),
+            &canon_crt,
+            &canon_key,
+        )
+    } else {
+        build_nginx_vhost_conf(
+            &subdomain,
+            &project_path,
+            &canon_crt,
+            &canon_key,
+            fw,
+            is_php,
+            &php_port,
+            node_port,
+        )
+    };
+
+    if let Err(e) = fs::write(&conf_path, new_conf.as_bytes()) {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Gagal menulis vhost {}: {e}", conf_path.display()),
+        };
+    }
+
+    // 4. Ensure hosts entry (non-fatal if UAC cancelled)
+    let _ = ensure_host_entry(&ws.hosts_file, &subdomain);
+
+    // 5. Ensure target PHP FastCGI is active if needed, and reload Nginx if running
+    if is_php && php_digits.len() >= 2 {
+        let dotted = format!("{}.{}", &php_digits[0..1], &php_digits[1..2]);
+        if php::is_php_installed(ws, &dotted) {
+            if let Ok(port_u16) = php_port.parse::<u16>() {
+                if !platform::is_local_port_open(port_u16) {
+                    let _ = php::start_php(ws, &dotted);
+                }
+            }
+        }
+    }
+
+    if nginx::is_nginx_process_running() {
+        if let Err(e) = nginx::reload_nginx(ws) {
+            return ActionResult {
+                success: false,
+                implemented: true,
+                message: format!("Konfigurasi tersimpan, namun gagal reload Nginx: {e}"),
+            };
+        }
+    }
+
+    ActionResult {
+        success: true,
+        implemented: true,
+        message: format!(
+            "Proyek '{trimmed}' berhasil distandarisasi (SSL terpusat di ssl-ca/sites/{subdomain}.crt)."
+        ),
+    }
+}
+
+/// Creates a new project directory, landing page, centralized SSL cert, hosts entry, and Nginx vhost.
+pub fn create_project(
+    ws: &WorkspacePaths,
+    name: &str,
+    framework: &str,
+    php_version: &str,
+    node_port: &str,
+    db: &str,
+) -> ActionResult {
+    let trimmed = name.trim();
+    if !is_valid_project_name(trimmed) {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Nama proyek tidak valid atau dilindungi: '{trimmed}'."),
+        };
+    }
+
+    let settings = ws.load_settings();
+    let active_www = ws.effective_www_dir(&settings);
+    let project_path = active_www.join(trimmed);
+    if project_path.exists() {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Proyek '{trimmed}' sudah ada di {}.", project_path.display()),
+        };
+    }
+
+    if let Err(e) = fs::create_dir_all(&project_path) {
+        return ActionResult {
+            success: false,
+            implemented: true,
+            message: format!("Gagal membuat folder proyek {}: {e}", project_path.display()),
+        };
+    }
+
+    let fw = if framework.trim().is_empty() {
+        "PHP"
+    } else {
+        framework.trim()
+    };
+    let php_digits: String = php_version.chars().filter(|c| c.is_ascii_digit()).collect();
+    let is_php = fw == "PHP" && !php_digits.is_empty() && php_version.trim() != "none";
+
+    if !is_proxy_framework(fw) {
+        let index_name = if is_php { "index.php" } else { "index.html" };
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><title>{trimmed}.test — WebDevDock</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#090d16;color:#f1f5f9;font-family:system-ui,sans-serif}}.card{{padding:2.5rem 3rem;border-radius:1.25rem;background:#111827;border:1px solid #1f2937;text-align:center}}h1{{margin:0 0 .5rem;font-size:2.25rem;color:#34d399}}p{{margin:0;color:#94a3b8}}</style></head><body><div class=\"card\"><h1>{trimmed}.test</h1><p>Running on WebDevDock ({fw})</p></div></body></html>\n"
+        );
+        let _ = fs::write(project_path.join(index_name), html.as_bytes());
+        if is_php {
+            let _ = fs::write(project_path.join("info.php"), b"<?php phpinfo();\n");
+        }
+    }
+
+    let fix_res = fix_project(ws, trimmed, fw, php_version, node_port, db);
+    if !fix_res.success {
+        return fix_res;
+    }
+
+    ActionResult {
+        success: true,
+        implemented: true,
+        message: format!("Proyek '{trimmed}' berhasil dibuat di https://{trimmed}.test."),
     }
 }
 
@@ -849,6 +1330,117 @@ server {
         let hosts_after = fs::read_to_string(&hosts).unwrap();
         assert!(!hosts_after.contains("127.0.0.1 demo-react-del.test"));
         assert!(hosts_after.contains("127.0.0.1 demo-react-del-2.test"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deletes_custom_named_and_readonly_vhost_plus_centralized_ssl() {
+        let root = std::env::temp_dir().join(format!(
+            "webdevdock_ws_custom_vhost_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let www = root.join("www");
+        let sites = root.join("nginx").join("conf").join("sites-enabled");
+        let ca_sites = root.join("ssl-ca").join("sites");
+        let proj = www.join("sample-app");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(&sites).unwrap();
+        fs::create_dir_all(&ca_sites).unwrap();
+
+        // Custom vhost filename + readonly attribute
+        let custom_conf = sites.join("01-sample-custom.conf");
+        fs::write(
+            &custom_conf,
+            format!(
+                "server {{\n    server_name sample-app.test;\n    root \"{}\";\n}}\n",
+                proj.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&custom_conf).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&custom_conf, perms).unwrap();
+
+        // Centralized SSL certs
+        let crt = ca_sites.join("sample-app.test.crt");
+        let key = ca_sites.join("sample-app.test.key");
+        fs::write(&crt, b"CERT").unwrap();
+        fs::write(&key, b"KEY").unwrap();
+
+        let mut ws = WorkspacePaths::from_base_dir(root.clone());
+        ws.hosts_file = root.join("hosts.tmp");
+
+        let res = delete_project(&ws, "sample-app");
+        assert!(res.success, "delete_project failed: {}", res.message);
+        assert!(!proj.exists(), "project dir should be deleted");
+        assert!(!custom_conf.exists(), "custom readonly vhost conf should be deleted");
+        assert!(!crt.exists() && !key.exists(), "centralized SSL should be deleted");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preserves_ssl_and_php_after_rdm_redeploy_wipes_project_ssl_and_env_origin() {
+        let root = std::env::temp_dir().join(format!(
+            "webdevdock_ws_rdm_deploy_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let www = root.join("www");
+        let sites = root.join("nginx").join("conf").join("sites-enabled");
+        let ca_sites = root.join("ssl-ca").join("sites");
+        let rdm = www.join("erapor-rdm");
+        fs::create_dir_all(rdm.join("ssl")).unwrap();
+        fs::create_dir_all(&sites).unwrap();
+        fs::create_dir_all(&ca_sites).unwrap();
+        fs::write(rdm.join("index.php"), b"<?php echo 'RDM';").unwrap();
+
+        // Initially SSL is inside www/erapor-rdm/ssl/ (legacy layout)
+        let old_crt = rdm.join("ssl").join("erapor-rdm.test.crt");
+        let old_key = rdm.join("ssl").join("erapor-rdm.test.key");
+        fs::write(&old_crt, b"DUMMY_CRT").unwrap();
+        fs::write(&old_key, b"DUMMY_KEY").unwrap();
+
+        let conf_path = sites.join("erapor-rdm.conf");
+        fs::write(
+            &conf_path,
+            format!(
+                "server {{\n    listen 443 ssl;\n    server_name erapor-rdm.test;\n    root \"{}\";\n    ssl_certificate \"{}\";\n    ssl_certificate_key \"{}\";\n    location ~ \\.php(/|$) {{\n        fastcgi_pass 127.0.0.1:9074;\n    }}\n}}\n",
+                rdm.to_string_lossy().replace('\\', "/"),
+                old_crt.to_string_lossy().replace('\\', "/"),
+                old_key.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+
+        let ws = WorkspacePaths::from_base_dir(root.clone());
+
+        // Step 1: Guard runs -> centralizes SSL to ssl-ca/sites and updates erapor-rdm.conf
+        let actions = ssl::ensure_all_vhost_ssl_certs(&ws);
+        assert!(!actions.is_empty());
+        let updated_conf = fs::read_to_string(&conf_path).unwrap();
+        assert!(updated_conf.contains("ssl-ca/sites/erapor-rdm.test.crt"));
+
+        // Step 2: Simulate RDM update/redeploy wiping entire www/erapor-rdm (including ssl/ & .env_origin)
+        fs::remove_dir_all(&rdm).unwrap();
+        fs::create_dir_all(&rdm).unwrap();
+        fs::write(rdm.join("index.php"), b"<?php echo 'RDM v2';").unwrap();
+
+        // Step 3: Scan projects -> SSL remains true & PHP 7.4 (74) is recovered from vhost!
+        let scanned = scan_projects(&ws);
+        let rdm_proj = scanned.iter().find(|p| p.name == "erapor-rdm").expect("erapor-rdm found");
+        assert!(rdm_proj.ssl, "erapor-rdm SSL should remain valid after redeploy");
+        assert_eq!(rdm_proj.php_version, "74", "PHP 7.4 should be inferred from vhost");
+
+        // Step 4: Simulate manual folder deletion in Explorer -> orphan vhost is auto-removed!
+        fs::remove_dir_all(&rdm).unwrap();
+        let _ = scan_projects(&ws);
+        assert!(
+            !conf_path.exists(),
+            "Orphan erapor-rdm.conf should be removed when folder is deleted"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

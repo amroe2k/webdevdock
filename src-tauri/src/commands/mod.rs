@@ -492,20 +492,20 @@ pub async fn toggle_project_runtime(
 }
 
 #[tauri::command]
-pub fn create_project(
+pub async fn create_project(
+    state: State<'_, AppState>,
     name: String,
     framework: String,
-    _php_version: String,
-    _node_port: String,
-    _db: String,
-) -> ActionResult {
-    ActionResult {
-        success: false,
-        implemented: false,
-        message: format!(
-            "Create Project '{name}' ({framework}) + scaffolding & SSL dijadwalkan pada Fase 4."
-        ),
-    }
+    php_version: String,
+    node_port: String,
+    db: String,
+) -> Result<ActionResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        projects::create_project(&ws, &name, &framework, &php_version, &node_port, &db)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
 }
 
 #[tauri::command]
@@ -520,38 +520,41 @@ pub async fn delete_project(
 }
 
 #[tauri::command]
-pub fn fix_project(
+pub async fn fix_project(
+    state: State<'_, AppState>,
     name: String,
     framework: String,
-    _php_version: String,
-    _node_port: String,
-    _db: String,
-) -> ActionResult {
-    ActionResult {
-        success: false,
-        implemented: false,
-        message: format!(
-            "Standardize Project '{name}' ({framework}) dijadwalkan pada Fase 4."
-        ),
-    }
+    php_version: String,
+    node_port: String,
+    db: String,
+) -> Result<ActionResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        projects::fix_project(&ws, &name, &framework, &php_version, &node_port, &db)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn generate_root_ca() -> ActionResult {
-    ActionResult {
-        success: false,
-        implemented: false,
-        message: "Generate & Trust Root CA (Pure Rust rcgen) dijadwalkan pada Fase 4.".to_string(),
-    }
+pub async fn generate_root_ca(state: State<'_, AppState>) -> Result<ActionResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::core::ssl::generate_root_ca_action(&ws))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))
 }
 
 #[tauri::command]
-pub fn generate_project_ssl(name: String) -> ActionResult {
-    ActionResult {
-        success: false,
-        implemented: false,
-        message: format!("Generate SSL '{name}.test' (Pure Rust rcgen) dijadwalkan pada Fase 4."),
-    }
+pub async fn generate_project_ssl(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<ActionResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::ssl::generate_project_ssl_action(&ws, &name)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
 }
 
 #[tauri::command]

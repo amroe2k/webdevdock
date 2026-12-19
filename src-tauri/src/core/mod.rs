@@ -5,4 +5,5 @@ pub mod php;
 pub mod proc_util;
 pub mod projects;
 pub mod runner;
+pub mod ssl;
 pub mod stack;
