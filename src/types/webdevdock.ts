@@ -184,6 +184,21 @@ export interface ActionResult {
   implemented: boolean;
 }
 
+export interface DbCreateResult {
+  success: boolean;
+  dbName: string;
+  existed: boolean;
+  message: string;
+}
+
+export interface TestDbConnectionOptions {
+  host?: string;
+  port?: number;
+  user?: string;
+  pass?: string;
+  binPath?: string;
+}
+
 export interface FileReadResult {
   content: string;
   path: string;

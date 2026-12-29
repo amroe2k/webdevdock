@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 
 use crate::config::WorkspacePaths;
-use crate::core::{nginx, php, proc_util, runner, ssl};
+use crate::core::{db, nginx, php, proc_util, runner, ssl};
 use crate::models::{ActionResult, Project};
 use crate::platform;
 
@@ -67,8 +67,545 @@ fn read_git_branch(project_dir: &Path) -> Option<String> {
     }
 }
 
-fn is_proxy_framework(fw: &str) -> bool {
+pub fn is_proxy_framework(fw: &str) -> bool {
     matches!(fw, "Node" | "React" | "Astro" | "Rust" | "Go")
+}
+
+/// Converts a project display/folder name into a DNS-safe lowercase label
+/// (e.g. `"ExamDigital Pro"` -> `"examdigital-pro"`).
+pub fn sanitize_subdomain_label(name: &str) -> String {
+    let trimmed = name.trim();
+    let stripped = trimmed
+        .strip_suffix(".test")
+        .or_else(|| trimmed.strip_suffix(".TEST"))
+        .unwrap_or(trimmed);
+
+    let mut out = String::with_capacity(stripped.len());
+    let mut prev_dash = false;
+    for ch in stripped.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let cleaned = out.trim_matches('-').to_string();
+    if cleaned.is_empty() {
+        "project".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Returns a DNS-safe `.test` subdomain for a project name.
+pub fn project_subdomain(name: &str) -> String {
+    format!("{}.test", sanitize_subdomain_label(name))
+}
+
+fn sanitize_pkg_name(name: &str, rust_ident: bool) -> String {
+    let mut label = sanitize_subdomain_label(name);
+    if rust_ident {
+        label = label.replace('-', "_");
+        if label
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(true)
+        {
+            label = format!("app_{label}");
+        }
+    }
+    label
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn landing_page_html(
+    name: &str,
+    title_label: &str,
+    info_link: &str,
+    display_db: &str,
+    display_port: &str,
+) -> String {
+    let safe_name = escape_html(name);
+    let safe_title = escape_html(title_label);
+    let safe_db = escape_html(display_db);
+    let safe_port = escape_html(display_port);
+    let db_badge = format!(
+        r#"<div class="db-info"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/></svg> {safe_db} : {safe_port}</div>"#
+    );
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{safe_name} | WebDevDock</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <style>
+        :root {{ --p: #10b981; --b: #3b82f6; --bg: #020617; --t: #f1f5f9; --s: #64748b; }}
+        * {{ margin:0; padding:0; box-sizing:border-box; }}
+        body {{ font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--t); display: flex; justify-content: center; align-items: center; min-height: 100vh; overflow: hidden; }}
+        .mesh {{ position: fixed; inset: 0; z-index: -1; background: radial-gradient(circle at 0% 0%, rgba(59,130,246,0.12) 0%, transparent 50%), radial-gradient(circle at 100% 100%, rgba(16,185,129,0.08) 0%, transparent 50%); }}
+        .card {{ position: relative; background: rgba(15, 23, 42, 0.65); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.06); padding: 3rem; border-radius: 28px; text-align: center; max-width: 540px; width: 95%; }}
+        .header-row {{ display: flex; align-items: center; justify-content: center; gap: 1.25rem; margin-bottom: 2rem; }}
+        .icon-box {{ display: inline-flex; padding: 1rem; background: rgba(16,185,129,0.1); border-radius: 18px; color: var(--p); border: 1px solid rgba(16,185,129,0.2); }}
+        .meta-tags {{ display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }}
+        .badge {{ display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.2); border-radius: 99px; color: var(--p); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }}
+        .dot {{ width: 6px; height: 6px; background: var(--p); border-radius: 50%; }}
+        h1 {{ font-size: 2.5rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 0.75rem; background: linear-gradient(to bottom, #fff, #94a3b8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }}
+        p {{ color: var(--s); font-size: 1rem; line-height: 1.6; margin-bottom: 2rem; max-width: 440px; margin-left: auto; margin-right: auto; }}
+        .db-info {{ display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: #94a3b8; background: rgba(15, 23, 42, 0.4); padding: 4px 12px; border-radius: 99px; border: 1px solid rgba(255,255,255,0.05); font-weight: 600; text-transform: uppercase; }}
+        .links {{ display: flex; gap: 12px; justify-content: center; }}
+        .btn {{ padding: 12px 24px; border-radius: 12px; font-weight: 600; text-decoration: none; font-size: 0.9rem; }}
+        .btn-s {{ background: rgba(16,185,129,0.1); color: var(--p); border: 1px solid rgba(16,185,129,0.2); }}
+    </style>
+</head>
+<body>
+    <div class="mesh"></div>
+    <div class="card">
+        <div class="header-row">
+            <div class="icon-box">
+                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg>
+            </div>
+            <div class="meta-tags">
+                <div class="badge"><div class="dot"></div> {safe_title} Active</div>
+                {db_badge}
+            </div>
+        </div>
+        <h1>{safe_name}</h1>
+        <p>Your local project is successfully configured and running on WebDevDock.</p>
+        <div class="links">{info_link}</div>
+    </div>
+</body>
+</html>
+"#
+    )
+}
+
+const DEFAULT_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><path d="M11 11l-4 5 4 5M21 11l4 5-4 5M18 9l-4 14" fill="none" stroke="#10b981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
+fn write_rel_file(project_path: &Path, rel: &str, content: &[u8]) -> Result<(), String> {
+    let target = project_path.join(rel);
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Gagal membuat folder {}: {e}", parent.display()))?;
+    }
+    fs::write(&target, content)
+        .map_err(|e| format!("Gagal menulis {}: {e}", target.display()))
+}
+
+fn load_favicon_bytes(ws: &WorkspacePaths) -> Vec<u8> {
+    let cand = ws.www_dir.join("favicon.svg");
+    fs::read(cand).unwrap_or_else(|_| DEFAULT_FAVICON_SVG.as_bytes().to_vec())
+}
+
+/// Generates runnable starter files for proxy-based runtimes (React, Node, Astro, Go, Rust)
+/// so clicking Start right after Create Project works immediately without missing entry point errors.
+pub fn scaffold_runtime_project(
+    ws: &WorkspacePaths,
+    framework: &str,
+    name: &str,
+    project_path: &Path,
+    port: &str,
+    db: &str,
+    db_port: &str,
+    install_deps: bool,
+) -> Result<(bool, Option<String>), String> {
+    if !is_proxy_framework(framework) {
+        return Ok((false, None));
+    }
+
+    let safe_pkg = sanitize_pkg_name(name, false);
+    let safe_rust = sanitize_pkg_name(name, true);
+    let subdomain = project_subdomain(name);
+    let safe_name = escape_html(name);
+
+    let default_port = match framework {
+        "React" => "5173",
+        "Astro" => "4321",
+        "Go" => "8080",
+        "Rust" => "8000",
+        _ => "3000",
+    };
+    let eff_port = if port.trim().is_empty() {
+        default_port
+    } else {
+        port.trim()
+    };
+    let port_num: u16 = eff_port
+        .parse()
+        .ok()
+        .filter(|&p| p > 0)
+        .unwrap_or_else(|| default_port.parse().unwrap_or(3000));
+
+    let display_db = if db.trim().is_empty() || db.eq_ignore_ascii_case("none") {
+        "None".to_string()
+    } else {
+        db.trim().to_uppercase()
+    };
+    let display_port = if display_db == "None" || db_port.trim().is_empty() {
+        "---".to_string()
+    } else {
+        db_port.trim().to_string()
+    };
+
+    let favicon = load_favicon_bytes(ws);
+    let mut install_note: Option<String> = None;
+
+    match framework {
+        "React" => {
+            let pkg = serde_json::json!({
+                "name": safe_pkg,
+                "private": true,
+                "version": "0.1.0",
+                "type": "module",
+                "scripts": {
+                    "dev": format!("vite --port {port_num} --host 127.0.0.1 --strictPort"),
+                    "build": "vite build",
+                    "preview": format!("vite preview --port {port_num} --host 127.0.0.1")
+                },
+                "dependencies": {
+                    "react": "^19.0.0",
+                    "react-dom": "^19.0.0"
+                },
+                "devDependencies": {
+                    "@vitejs/plugin-react": "^5.0.0",
+                    "vite": "^6.3.5"
+                }
+            });
+            let pkg_str = serde_json::to_string_pretty(&pkg)
+                .map_err(|e| format!("Gagal serialize package.json: {e}"))?;
+            write_rel_file(project_path, "package.json", pkg_str.as_bytes())?;
+
+            let vite_cfg = format!(
+                r#"import {{ defineConfig }} from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({{
+  plugins: [react()],
+  server: {{
+    host: '127.0.0.1',
+    port: {port_num},
+    strictPort: true,
+    allowedHosts: true,
+    hmr: {{ clientPort: 443 }},
+  }},
+  preview: {{
+    host: '127.0.0.1',
+    port: {port_num},
+    allowedHosts: true,
+  }},
+}});
+"#
+            );
+            write_rel_file(project_path, "vite.config.js", vite_cfg.as_bytes())?;
+
+            let index_html = format!(
+                r#"<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{safe_name} | WebDevDock</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+"#
+            );
+            write_rel_file(project_path, "index.html", index_html.as_bytes())?;
+            write_rel_file(project_path, "public/favicon.svg", &favicon)?;
+
+            let index_css = r#":root { --p: #10b981; --b: #3b82f6; --bg: #020617; --t: #f1f5f9; --s: #64748b; }
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--t); display: flex; justify-content: center; align-items: center; min-height: 100vh; overflow: hidden; }
+#root { width: 100%; display: flex; justify-content: center; align-items: center; }
+.mesh { position: fixed; inset: 0; z-index: -1; background: radial-gradient(circle at 0% 0%, rgba(59,130,246,0.12) 0%, transparent 50%), radial-gradient(circle at 100% 100%, rgba(16,185,129,0.08) 0%, transparent 50%); }
+.card { position: relative; background: rgba(15, 23, 42, 0.65); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.06); padding: 3rem; border-radius: 28px; text-align: center; max-width: 540px; width: 95%; }
+.header-row { display: flex; align-items: center; justify-content: center; gap: 1.25rem; margin-bottom: 2rem; }
+.icon-box { display: inline-flex; padding: 1rem; background: rgba(16,185,129,0.1); border-radius: 18px; color: var(--p); border: 1px solid rgba(16,185,129,0.2); }
+.meta-tags { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.2); border-radius: 99px; color: var(--p); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+.dot { width: 6px; height: 6px; background: var(--p); border-radius: 50%; }
+h1 { font-size: 2.5rem; font-weight: 800; letter-spacing: -0.03em; margin-bottom: 0.75rem; background: linear-gradient(to bottom, #fff, #94a3b8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+p { color: var(--s); font-size: 1rem; line-height: 1.6; margin-bottom: 1.5rem; max-width: 440px; margin-left: auto; margin-right: auto; }
+.db-info { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: #94a3b8; background: rgba(15, 23, 42, 0.4); padding: 4px 12px; border-radius: 99px; border: 1px solid rgba(255,255,255,0.05); font-weight: 600; text-transform: uppercase; }
+.domain { display: inline-block; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 0.85rem; color: #38bdf8; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.2); padding: 6px 14px; border-radius: 10px; }
+"#;
+            write_rel_file(project_path, "src/index.css", index_css.as_bytes())?;
+
+            let main_jsx = "import React from 'react';\nimport { createRoot } from 'react-dom/client';\nimport './index.css';\nimport App from './App.jsx';\n\ncreateRoot(document.getElementById('root')).render(<App />);\n";
+            write_rel_file(project_path, "src/main.jsx", main_jsx.as_bytes())?;
+
+            let app_jsx = format!(
+                r#"export default function App() {{
+  return (
+    <>
+      <div className="mesh" />
+      <div className="card">
+        <div className="header-row">
+          <div className="icon-box">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m18 16 4-4-4-4" />
+              <path d="m6 8-4 4 4 4" />
+              <path d="m14.5 4-5 16" />
+            </svg>
+          </div>
+          <div className="meta-tags">
+            <div className="badge"><div className="dot" /> React Active</div>
+            <div className="db-info">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+              </svg>
+              {display_db} : {display_port}
+            </div>
+          </div>
+        </div>
+        <h1>{safe_name}</h1>
+        <p>Your React (Vite) project is configured and running on WebDevDock.</p>
+        <div className="domain">https://{subdomain}</div>
+      </div>
+    </>
+  );
+}}
+"#
+            );
+            write_rel_file(project_path, "src/App.jsx", app_jsx.as_bytes())?;
+            write_rel_file(project_path, ".gitignore", b"node_modules\ndist\nssl\n.env_origin\n")?;
+
+            if install_deps {
+                if let Err(e) = runner::run_npm_install(ws, project_path) {
+                    install_note = Some(format!(
+                        "npm install otomatis gagal (jalankan 'npm install' manual di folder proyek): {e}"
+                    ));
+                }
+            }
+            Ok((true, install_note))
+        }
+
+        "Astro" => {
+            let pkg = serde_json::json!({
+                "name": safe_pkg,
+                "type": "module",
+                "version": "0.1.0",
+                "private": true,
+                "scripts": {
+                    "dev": format!("astro dev --port {port_num} --host 127.0.0.1 --allowed-hosts {subdomain},localhost,127.0.0.1"),
+                    "build": "astro build",
+                    "preview": format!("astro preview --port {port_num} --host 127.0.0.1 --allowed-hosts {subdomain},localhost,127.0.0.1"),
+                    "astro": "astro"
+                },
+                "dependencies": {
+                    "astro": "^5.17.1"
+                }
+            });
+            let pkg_str = serde_json::to_string_pretty(&pkg)
+                .map_err(|e| format!("Gagal serialize package.json: {e}"))?;
+            write_rel_file(project_path, "package.json", pkg_str.as_bytes())?;
+
+            let astro_cfg = format!(
+                r#"// @ts-check
+import {{ defineConfig }} from 'astro/config';
+
+export default defineConfig({{
+  site: 'https://{subdomain}',
+  outDir: './dist',
+  server: {{
+    port: {port_num},
+    host: '127.0.0.1',
+  }},
+  vite: {{
+    server: {{
+      allowedHosts: true,
+      hmr: {{ clientPort: 443 }},
+    }},
+    preview: {{
+      allowedHosts: true,
+    }},
+  }},
+}});
+"#
+            );
+            write_rel_file(project_path, "astro.config.mjs", astro_cfg.as_bytes())?;
+            write_rel_file(
+                project_path,
+                "tsconfig.json",
+                b"{\n  \"extends\": \"astro/tsconfigs/strict\",\n  \"include\": [\".astro/types.d.ts\", \"**/*\"],\n  \"exclude\": [\"dist\"]\n}\n",
+            )?;
+            let index_astro = format!(
+                "---\n---\n{}",
+                landing_page_html(name, "Astro", "", &display_db, &display_port)
+            );
+            write_rel_file(project_path, "src/pages/index.astro", index_astro.as_bytes())?;
+            write_rel_file(project_path, "public/favicon.svg", &favicon)?;
+            write_rel_file(
+                project_path,
+                ".gitignore",
+                b"dist\n.astro\nnode_modules\nssl\n.env_origin\n",
+            )?;
+
+            if install_deps {
+                if let Err(e) = runner::run_npm_install(ws, project_path) {
+                    install_note = Some(format!(
+                        "npm install otomatis gagal (jalankan 'npm install' manual di folder proyek): {e}"
+                    ));
+                }
+            }
+            Ok((true, install_note))
+        }
+
+        "Node" => {
+            let pkg = serde_json::json!({
+                "name": safe_pkg,
+                "private": true,
+                "version": "1.0.0",
+                "scripts": {
+                    "start": "node server.js"
+                }
+            });
+            let pkg_str = serde_json::to_string_pretty(&pkg)
+                .map_err(|e| format!("Gagal serialize package.json: {e}"))?;
+            write_rel_file(project_path, "package.json", pkg_str.as_bytes())?;
+            let html = landing_page_html(name, "Node.js", "", &display_db, &display_port);
+            write_rel_file(project_path, "public/index.html", html.as_bytes())?;
+            write_rel_file(project_path, "favicon.svg", &favicon)?;
+
+            let server_js = format!(
+                r#"const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const port = process.env.PORT || '{port_num}';
+const indexPath = path.join(__dirname, 'public', 'index.html');
+const faviconPath = path.join(__dirname, 'favicon.svg');
+
+const server = http.createServer((req, res) => {{
+  if (req.url === '/favicon.svg' || req.url === '/favicon.ico') {{
+    if (fs.existsSync(faviconPath)) {{
+      res.writeHead(200, {{ 'Content-Type': 'image/svg+xml' }});
+      fs.createReadStream(faviconPath).pipe(res);
+      return;
+    }}
+    res.writeHead(404);
+    res.end();
+    return;
+  }}
+  res.writeHead(200, {{ 'Content-Type': 'text/html; charset=utf-8' }});
+  fs.createReadStream(indexPath).pipe(res);
+}});
+
+server.listen(port, '127.0.0.1', () => {{
+  console.log('Listening on http://127.0.0.1:' + port);
+}});
+"#
+            );
+            write_rel_file(project_path, "server.js", server_js.as_bytes())?;
+            write_rel_file(project_path, ".gitignore", b"node_modules\nssl\n.env_origin\n")?;
+            Ok((true, None))
+        }
+
+        "Rust" => {
+            let cargo_toml = format!(
+                "[package]\nname = \"{safe_rust}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n"
+            );
+            write_rel_file(project_path, "Cargo.toml", cargo_toml.as_bytes())?;
+            let html = landing_page_html(name, "Rust", "", &display_db, &display_port);
+            write_rel_file(project_path, "public/index.html", html.as_bytes())?;
+            write_rel_file(project_path, "favicon.svg", &favicon)?;
+            let main_rs = format!(
+                r#"use std::io::{{Read, Write}};
+use std::net::TcpListener;
+
+const INDEX_HTML: &str = include_str!("../public/index.html");
+const FAVICON_SVG: &str = include_str!("../favicon.svg");
+
+fn main() {{
+    let port = std::env::var("PORT").unwrap_or_else(|_| "{port_num}".to_string());
+    let listener = TcpListener::bind(format!("127.0.0.1:{{port}}")).unwrap();
+    println!("Listening on http://127.0.0.1:{{port}}");
+    for stream in listener.incoming() {{
+        if let Ok(mut s) = stream {{
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+            let (content_type, body) = if path == "/favicon.svg" || path == "/favicon.ico" {{
+                ("image/svg+xml", FAVICON_SVG)
+            }} else {{
+                ("text/html; charset=utf-8", INDEX_HTML)
+            }};
+            let res = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {{content_type}}\r\nContent-Length: {{}}\r\nConnection: close\r\n\r\n{{body}}",
+                body.len()
+            );
+            let _ = s.write_all(res.as_bytes());
+        }}
+    }}
+}}
+"#
+            );
+            write_rel_file(project_path, "src/main.rs", main_rs.as_bytes())?;
+            write_rel_file(project_path, ".gitignore", b"target\nssl\n.env_origin\n")?;
+            Ok((true, None))
+        }
+
+        "Go" => {
+            let go_mod = format!("module {safe_pkg}\n\ngo 1.21\n");
+            write_rel_file(project_path, "go.mod", go_mod.as_bytes())?;
+            let html = landing_page_html(name, "Go", "", &display_db, &display_port);
+            write_rel_file(project_path, "public/index.html", html.as_bytes())?;
+            write_rel_file(project_path, "favicon.svg", &favicon)?;
+            let main_go = format!(
+                r#"package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+)
+
+func main() {{
+	port := os.Getenv("PORT")
+	if port == "" {{
+		port = "{port_num}"
+	}}
+	http.HandleFunc("/favicon.svg", func(w http.ResponseWriter, r *http.Request) {{
+		w.Header().Set("Content-Type", "image/svg+xml")
+		http.ServeFile(w, r, "favicon.svg")
+	}})
+	http.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {{
+		w.Header().Set("Content-Type", "image/svg+xml")
+		http.ServeFile(w, r, "favicon.svg")
+	}})
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {{
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		http.ServeFile(w, r, "public/index.html")
+	}})
+	log.Printf("Listening on http://127.0.0.1:%s", port)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, nil))
+}}
+"#
+            );
+            write_rel_file(project_path, "main.go", main_go.as_bytes())?;
+            write_rel_file(project_path, ".gitignore", b"*.exe\nssl\n.env_origin\n")?;
+            Ok((true, None))
+        }
+
+        _ => Ok((false, None)),
+    }
 }
 
 fn extract_fastcgi_port(vhost_content: &str) -> Option<String> {
@@ -228,6 +765,7 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
             Err(_) => HashMap::new(),
         };
 
+        let subdomain = project_subdomain(&name);
         let vhost_content = fs::read_to_string(&vhost_path).ok();
         if let Some(ref conf) = vhost_content {
             let meta = ssl::parse_vhost_meta(conf);
@@ -235,7 +773,7 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
                 (Some(c), Some(k)) => {
                     let crt_p = ssl::resolve_nginx_conf_relative_path(ws, c);
                     let key_p = ssl::resolve_nginx_conf_relative_path(ws, k);
-                    let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &format!("{name}.test"));
+                    let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &subdomain);
                     (crt_p.is_file() && key_p.is_file())
                         || (canon_crt.is_file() && canon_key.is_file())
                 }
@@ -409,7 +947,7 @@ pub fn scan_projects_in(ws: &WorkspacePaths, www_dir: &Path) -> Vec<Project> {
         }
 
         results.push(Project {
-            url: format!("https://{name}.test"),
+            url: format!("https://{subdomain}"),
             name,
             path: folder.to_string_lossy().to_string(),
             php_version,
@@ -681,7 +1219,8 @@ pub fn collect_project_vhost_files(
     project_path: &Path,
 ) -> Vec<PathBuf> {
     let mut matched = Vec::new();
-    let subdomain = format!("{project_name}.test");
+    let subdomain = project_subdomain(project_name);
+    let legacy_subdomain = format!("{project_name}.test");
     let norm_proj = normalize_compare_path(project_path);
     let norm_default_proj = normalize_compare_path(&ws.www_dir.join(project_name));
 
@@ -727,7 +1266,8 @@ pub fn collect_project_vhost_files(
             }
 
             let mut is_match = stem.eq_ignore_ascii_case(project_name)
-                || stem.eq_ignore_ascii_case(&subdomain);
+                || stem.eq_ignore_ascii_case(&subdomain)
+                || stem.eq_ignore_ascii_case(&legacy_subdomain);
 
             if !is_match {
                 if let Ok(raw) = fs::read_to_string(&path) {
@@ -890,7 +1430,8 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
     }
 
     let vhost_files = collect_project_vhost_files(ws, trimmed, &project_path);
-    let subdomain = format!("{trimmed}.test");
+    let subdomain = project_subdomain(trimmed);
+    let legacy_subdomain = format!("{trimmed}.test");
 
     if !project_path.exists() && vhost_files.is_empty() {
         return ActionResult {
@@ -930,9 +1471,21 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
 
     // 3. Remove centralized SSL certificate files for this project
     let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &subdomain);
+    let mut cleaned_ssl = false;
     if canon_crt.exists() || canon_key.exists() {
         let _ = ssl::remove_file_robust(&canon_crt);
         let _ = ssl::remove_file_robust(&canon_key);
+        cleaned_ssl = true;
+    }
+    if legacy_subdomain != subdomain {
+        let (leg_crt, leg_key) = ssl::site_ssl_paths(ws, &legacy_subdomain);
+        if leg_crt.exists() || leg_key.exists() {
+            let _ = ssl::remove_file_robust(&leg_crt);
+            let _ = ssl::remove_file_robust(&leg_key);
+            cleaned_ssl = true;
+        }
+    }
+    if cleaned_ssl {
         notes.push("SSL dibersihkan".to_string());
     }
 
@@ -956,10 +1509,19 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
     }
 
     // 6. Remove subdomain entry from OS hosts file (non-fatal if UAC cancelled)
+    let mut hosts_removed = false;
     match remove_host_entry(&ws.hosts_file, &subdomain) {
-        Ok(true) => notes.push("hosts dibersihkan".to_string()),
+        Ok(true) => hosts_removed = true,
         Ok(false) => {}
         Err(_) => notes.push("hosts perlu dibersihkan manual (izin Admin ditolak)".to_string()),
+    }
+    if legacy_subdomain != subdomain {
+        if let Ok(true) = remove_host_entry(&ws.hosts_file, &legacy_subdomain) {
+            hosts_removed = true;
+        }
+    }
+    if hosts_removed {
+        notes.push("hosts dibersihkan".to_string());
     }
 
     // 7. Sweep any remaining orphan vhosts & reload Nginx so deleted site is dropped immediately
@@ -984,8 +1546,17 @@ pub fn delete_project(ws: &WorkspacePaths, name: &str) -> ActionResult {
     }
 }
 
+fn db_engine_label(eff_db: &str) -> &'static str {
+    match eff_db {
+        "pgsql" => "PostgreSQL",
+        "mysql" => "MySQL",
+        "mongodb" => "MongoDB",
+        _ => "Database",
+    }
+}
+
 /// Standardizes / repairs an existing project's `.env_origin`, centralized SSL certificate
-/// (`<ca_dir>/sites/<name>.test.crt`), `hosts` entry, and Nginx vhost config.
+/// (`<ca_dir>/sites/<name>.test.crt`), `hosts` entry, Nginx vhost config, and optional database.
 pub fn fix_project(
     ws: &WorkspacePaths,
     name: &str,
@@ -993,6 +1564,18 @@ pub fn fix_project(
     php_version: &str,
     node_port: &str,
     db: &str,
+) -> ActionResult {
+    fix_project_with_options(ws, name, framework, php_version, node_port, db, true)
+}
+
+fn fix_project_with_options(
+    ws: &WorkspacePaths,
+    name: &str,
+    framework: &str,
+    php_version: &str,
+    node_port: &str,
+    db: &str,
+    ensure_db: bool,
 ) -> ActionResult {
     let trimmed = name.trim();
     if !is_valid_project_name(trimmed) {
@@ -1050,8 +1633,13 @@ pub fn fix_project(
         "mongodb" => settings.db_settings.mongodb_port.to_string(),
         _ => String::new(),
     };
+    let eff_db_name = if eff_db.is_empty() {
+        String::new()
+    } else {
+        db::sanitize_db_name(trimmed).unwrap_or_default()
+    };
 
-    let subdomain = format!("{trimmed}.test");
+    let subdomain = project_subdomain(trimmed);
 
     // 1. Ensure centralized SSL cert exists in <ca_dir>/sites/<subdomain>.crt & .key
     let (canon_crt, canon_key) = ssl::site_ssl_paths(ws, &subdomain);
@@ -1067,7 +1655,7 @@ pub fn fix_project(
 
     // 2. Write .env_origin metadata
     let env_body = format!(
-        "PROJECT_NAME={trimmed}\nSUBDOMAIN={subdomain}\nFRAMEWORK={fw}\nPHP_VERSION={eff_php}\nPHP_DIR={php_dir}\nPHP_PORT={php_port}\nNODE_PORT={}\nDB_CONNECTION={eff_db}\nDB_PORT={eff_db_port}\n",
+        "PROJECT_NAME={trimmed}\nSUBDOMAIN={subdomain}\nFRAMEWORK={fw}\nPHP_VERSION={eff_php}\nPHP_DIR={php_dir}\nPHP_PORT={php_port}\nNODE_PORT={}\nDB_CONNECTION={eff_db}\nDB_PORT={eff_db_port}\nDB_DATABASE={eff_db_name}\n",
         node_port.trim()
     );
     if let Err(e) = fs::write(project_path.join(".env_origin"), env_body.as_bytes()) {
@@ -1139,16 +1727,41 @@ pub fn fix_project(
         }
     }
 
+    // 6. Ensure target database exists when DB engine is selected
+    let mut db_note = String::new();
+    if ensure_db && !eff_db.is_empty() {
+        let engine = db_engine_label(eff_db);
+        match db::ensure_database(ws, eff_db, trimmed) {
+            Ok(outcome) => {
+                db_note = if outcome.existed {
+                    format!(", Database {engine} '{}' sudah tersedia", outcome.db_name)
+                } else {
+                    format!(", Database {engine} '{}' berhasil dibuat", outcome.db_name)
+                };
+            }
+            Err(db_err) => {
+                return ActionResult {
+                    success: false,
+                    implemented: true,
+                    message: format!(
+                        "Konfigurasi SSL & Nginx '{trimmed}' tersimpan, namun gagal menyiapkan database {engine}: {db_err}"
+                    ),
+                };
+            }
+        }
+    }
+
     ActionResult {
         success: true,
         implemented: true,
         message: format!(
-            "Proyek '{trimmed}' berhasil distandarisasi (SSL terpusat di ssl-ca/sites/{subdomain}.crt)."
+            "Proyek '{trimmed}' berhasil distandarisasi (SSL terpusat di ssl-ca/sites/{subdomain}.crt{db_note})."
         ),
     }
 }
 
-/// Creates a new project directory, landing page, centralized SSL cert, hosts entry, and Nginx vhost.
+/// Creates a new project directory, database (when selected), landing page, centralized SSL cert,
+/// hosts entry, and Nginx vhost.
 pub fn create_project(
     ws: &WorkspacePaths,
     name: &str,
@@ -1177,6 +1790,49 @@ pub fn create_project(
         };
     }
 
+    let fw = if framework.trim().is_empty() {
+        "PHP"
+    } else {
+        framework.trim()
+    };
+    let php_digits: String = php_version.chars().filter(|c| c.is_ascii_digit()).collect();
+    let is_php = fw == "PHP" && !php_digits.is_empty() && php_version.trim() != "none";
+    let eff_db = match db.trim() {
+        "" | "none" => "",
+        other => other,
+    };
+    let eff_db_port = match eff_db {
+        "mysql" => settings.db_settings.mysql_port.to_string(),
+        "pgsql" => settings.db_settings.pgsql_port.to_string(),
+        "mongodb" => settings.db_settings.mongodb_port.to_string(),
+        _ => String::new(),
+    };
+
+    // Provision database BEFORE creating project folder or running slow dependency installs,
+    // so DB errors fail fast without leaving behind partial/orphan project directories.
+    let mut db_note: Option<String> = None;
+    if !eff_db.is_empty() {
+        let engine = db_engine_label(eff_db);
+        match db::ensure_database(ws, eff_db, trimmed) {
+            Ok(outcome) => {
+                db_note = Some(if outcome.existed {
+                    format!("Database {engine} '{}' sudah tersedia", outcome.db_name)
+                } else {
+                    format!("Database {engine} '{}' berhasil dibuat", outcome.db_name)
+                });
+            }
+            Err(db_err) => {
+                return ActionResult {
+                    success: false,
+                    implemented: true,
+                    message: format!(
+                        "Gagal membuat database {engine} untuk proyek '{trimmed}': {db_err}"
+                    ),
+                };
+            }
+        }
+    }
+
     if let Err(e) = fs::create_dir_all(&project_path) {
         return ActionResult {
             success: false,
@@ -1185,34 +1841,81 @@ pub fn create_project(
         };
     }
 
-    let fw = if framework.trim().is_empty() {
-        "PHP"
-    } else {
-        framework.trim()
-    };
-    let php_digits: String = php_version.chars().filter(|c| c.is_ascii_digit()).collect();
-    let is_php = fw == "PHP" && !php_digits.is_empty() && php_version.trim() != "none";
+    let subdomain = project_subdomain(trimmed);
 
-    if !is_proxy_framework(fw) {
+    let mut scaffold_note: Option<String> = None;
+    if is_proxy_framework(fw) {
+        match scaffold_runtime_project(
+            ws,
+            fw,
+            trimmed,
+            &project_path,
+            node_port,
+            eff_db,
+            &eff_db_port,
+            true,
+        ) {
+            Ok((_, note)) => scaffold_note = note,
+            Err(e) => {
+                return ActionResult {
+                    success: false,
+                    implemented: true,
+                    message: format!("Gagal membuat starter proyek {fw} untuk '{trimmed}': {e}"),
+                };
+            }
+        }
+    } else {
         let index_name = if is_php { "index.php" } else { "index.html" };
-        let html = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"/><title>{trimmed}.test — WebDevDock</title><style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#090d16;color:#f1f5f9;font-family:system-ui,sans-serif}}.card{{padding:2.5rem 3rem;border-radius:1.25rem;background:#111827;border:1px solid #1f2937;text-align:center}}h1{{margin:0 0 .5rem;font-size:2.25rem;color:#34d399}}p{{margin:0;color:#94a3b8}}</style></head><body><div class=\"card\"><h1>{trimmed}.test</h1><p>Running on WebDevDock ({fw})</p></div></body></html>\n"
-        );
+        let title_label = if is_php {
+            format!("PHP {php_digits}")
+        } else {
+            "Static".to_string()
+        };
+        let info_link = if is_php {
+            r#"<a href="/info.php" class="btn btn-s">PHP Info</a>"#
+        } else {
+            ""
+        };
+        let display_db = if eff_db.is_empty() {
+            "None".to_string()
+        } else {
+            eff_db.to_uppercase()
+        };
+        let display_port = if eff_db.is_empty() {
+            "---".to_string()
+        } else {
+            eff_db_port.clone()
+        };
+        let html = landing_page_html(trimmed, &title_label, info_link, &display_db, &display_port);
         let _ = fs::write(project_path.join(index_name), html.as_bytes());
+        let _ = fs::write(project_path.join("favicon.svg"), load_favicon_bytes(ws));
         if is_php {
             let _ = fs::write(project_path.join("info.php"), b"<?php phpinfo();\n");
         }
     }
 
-    let fix_res = fix_project(ws, trimmed, fw, php_version, node_port, db);
+    let fix_res = fix_project_with_options(ws, trimmed, fw, php_version, node_port, db, false);
     if !fix_res.success {
         return fix_res;
+    }
+
+    let mut notes = Vec::new();
+    if let Some(dn) = db_note {
+        notes.push(dn);
+    }
+    if let Some(sn) = scaffold_note {
+        notes.push(sn);
+    }
+
+    let mut message = format!("Proyek '{trimmed}' berhasil dibuat di https://{subdomain}.");
+    if !notes.is_empty() {
+        message.push_str(&format!(" ({})", notes.join("; ")));
     }
 
     ActionResult {
         success: true,
         implemented: true,
-        message: format!("Proyek '{trimmed}' berhasil dibuat di https://{trimmed}.test."),
+        message,
     }
 }
 
@@ -1441,6 +2144,54 @@ server {
             !conf_path.exists(),
             "Orphan erapor-rdm.conf should be removed when folder is deleted"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sanitizes_project_subdomains_with_spaces() {
+        assert_eq!(project_subdomain("ExamDigital Pro"), "examdigital-pro.test");
+        assert_eq!(project_subdomain("kelas-digital"), "kelas-digital.test");
+        assert_eq!(project_subdomain("My_App 2.test"), "my-app-2.test");
+    }
+
+    #[test]
+    fn scaffolds_all_proxy_runtime_starters() {
+        let root = std::env::temp_dir().join(format!(
+            "webdevdock_scaffold_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let ws = WorkspacePaths::from_base_dir(root.clone());
+
+        let cases = [
+            ("React", "package.json", "vite.config.js", "src/App.jsx"),
+            ("Node", "package.json", "server.js", "public/index.html"),
+            ("Astro", "package.json", "astro.config.mjs", "src/pages/index.astro"),
+            ("Go", "go.mod", "main.go", "public/index.html"),
+            ("Rust", "Cargo.toml", "src/main.rs", "public/index.html"),
+        ];
+
+        for (fw, f1, f2, f3) in cases {
+            let dir = root.join("www").join(format!("ExamDigital {fw}"));
+            fs::create_dir_all(&dir).unwrap();
+            let (ok, note) = scaffold_runtime_project(
+                &ws,
+                fw,
+                &format!("ExamDigital {fw}"),
+                &dir,
+                "7711",
+                "pgsql",
+                "5432",
+                false,
+            )
+            .expect("scaffold should succeed");
+            assert!(ok, "expected scaffolded=true for {fw}");
+            assert!(note.is_none());
+            assert!(dir.join(f1).is_file(), "{fw} missing {f1}");
+            assert!(dir.join(f2).is_file(), "{fw} missing {f2}");
+            assert!(dir.join(f3).is_file(), "{fw} missing {f3}");
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

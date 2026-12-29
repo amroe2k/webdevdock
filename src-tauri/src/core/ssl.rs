@@ -451,12 +451,11 @@ pub fn generate_project_ssl_action(ws: &WorkspacePaths, name: &str) -> ActionRes
     );
     let subdomain = if is_dashboard {
         "webdevwin.test".to_string()
-    } else if trimmed.ends_with(".test") {
-        trimmed.to_string()
     } else {
-        format!("{trimmed}.test")
+        crate::core::projects::project_subdomain(trimmed)
     };
     let conf_stem = subdomain.trim_end_matches(".test");
+    let raw_stem = trimmed.trim_end_matches(".test");
     let include_local = is_dashboard || conf_stem.eq_ignore_ascii_case("phpmyadmin");
 
     let (canon_crt, canon_key) = site_ssl_paths(ws, &subdomain);
@@ -469,14 +468,20 @@ pub fn generate_project_ssl_action(ws: &WorkspacePaths, name: &str) -> ActionRes
     }
 
     // Ensure the project's vhost .conf (if it exists) references the centralized ssl-ca/sites path
+    let mut candidate_stems = vec![conf_stem.to_string()];
+    if !raw_stem.eq_ignore_ascii_case(conf_stem) {
+        candidate_stems.push(raw_stem.to_string());
+    }
     for dir in all_sites_enabled_dirs(ws) {
-        let conf_path = dir.join(format!("{conf_stem}.conf"));
-        if conf_path.is_file() {
-            if let Ok(raw) = fs::read_to_string(&conf_path) {
-                let updated = rewrite_vhost_ssl_directives(&raw, &canon_crt, &canon_key);
-                if updated != raw {
-                    clear_readonly_if_needed(&conf_path);
-                    let _ = fs::write(&conf_path, updated.as_bytes());
+        for stem in &candidate_stems {
+            let conf_path = dir.join(format!("{stem}.conf"));
+            if conf_path.is_file() {
+                if let Ok(raw) = fs::read_to_string(&conf_path) {
+                    let updated = rewrite_vhost_ssl_directives(&raw, &canon_crt, &canon_key);
+                    if updated != raw {
+                        clear_readonly_if_needed(&conf_path);
+                        let _ = fs::write(&conf_path, updated.as_bytes());
+                    }
                 }
             }
         }

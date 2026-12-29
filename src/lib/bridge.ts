@@ -4,12 +4,14 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   ActionResult,
   CreateProjectInput,
+  DbCreateResult,
   FileReadResult,
   FixProjectInput,
   FullSystemStatus,
   Project,
   ProjectLogs,
   SettingsV2,
+  TestDbConnectionOptions,
   WorkspaceInfo,
 } from "@/types/webdevdock";
 
@@ -322,11 +324,34 @@ export const bridge = {
     return invoke<ActionResult>("generate_project_ssl", { name });
   },
 
+  async createDatabase(
+    dbType: string,
+    dbName: string
+  ): Promise<DbCreateResult> {
+    if (!isTauriRuntime()) {
+      return {
+        success: false,
+        dbName: "",
+        existed: false,
+        message: notDesktopResult("Create Database").message,
+      };
+    }
+    return invoke<DbCreateResult>("create_database", { dbType, dbName });
+  },
+
   async testDbConnection(
-    dbType: "mysql" | "pgsql" | "mongodb"
+    dbType: "mysql" | "pgsql" | "mongodb",
+    opts?: TestDbConnectionOptions
   ): Promise<ActionResult> {
     if (!isTauriRuntime()) return notDesktopResult("Test DB Connection");
-    return invoke<ActionResult>("test_db_connection", { dbType });
+    return invoke<ActionResult>("test_db_connection", {
+      dbType,
+      host: opts?.host ?? null,
+      port: opts?.port ?? null,
+      user: opts?.user ?? null,
+      pass: opts?.pass ?? null,
+      binPath: opts?.binPath ?? null,
+    });
   },
 
   async setupComposer(): Promise<ActionResult> {

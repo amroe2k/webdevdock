@@ -298,6 +298,15 @@ pub struct ActionResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DbCreateResult {
+    pub success: bool,
+    pub db_name: String,
+    pub existed: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileReadResult {
     pub content: String,
     pub path: String,

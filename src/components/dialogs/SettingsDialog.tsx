@@ -26,6 +26,7 @@ import type {
   AutoStartPhpMode,
   SettingsV2,
   StartupPreferences,
+  TestDbConnectionOptions,
 } from "@/types/webdevdock";
 
 const PHP_VERSION_OPTIONS = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"] as const;
@@ -46,7 +47,10 @@ interface SettingsDialogProps {
   settings: SettingsV2 | null;
   onOpenChange: (open: boolean) => void;
   onSave: (next: SettingsV2, silent?: boolean) => Promise<void>;
-  onTestConnection: (dbType: "mysql" | "pgsql" | "mongodb") => Promise<void>;
+  onTestConnection: (
+    dbType: "mysql" | "pgsql" | "mongodb",
+    opts?: TestDbConnectionOptions
+  ) => Promise<void>;
   onEditHosts: () => void;
   onGenerateSsl: () => Promise<void>;
   onRunMaintenance: (script: "register-path" | "fix-php-ssl") => Promise<void>;
@@ -79,6 +83,9 @@ export function SettingsDialog({
     mongodb: false,
   });
   const [saving, setSaving] = useState(false);
+  const [testingDb, setTestingDb] = useState<
+    "mysql" | "pgsql" | "mongodb" | null
+  >(null);
 
   useEffect(() => {
     if (open && settings) {
@@ -811,10 +818,36 @@ export function SettingsDialog({
                       <Button
                         variant="ghost"
                         size="sm"
+                        disabled={testingDb !== null}
                         className="h-7 text-[10px] gap-1 hover:bg-emerald-500/10 text-emerald-500"
-                        onClick={() => onTestConnection(acc.key)}
+                        onClick={async () => {
+                          const binMap = {
+                            mysql: osProfile.mysqlBin,
+                            pgsql: osProfile.pgsqlBin,
+                            mongodb: osProfile.mongodbBin,
+                          } as const;
+                          setTestingDb(acc.key);
+                          try {
+                            await onTestConnection(acc.key, {
+                              host: creds.host,
+                              port: portVal,
+                              user: creds.user,
+                              pass: creds.pass,
+                              binPath: binMap[acc.key],
+                            });
+                          } finally {
+                            setTestingDb(null);
+                          }
+                        }}
                       >
-                        <RefreshCw className="h-3 w-3" /> Test Connection
+                        <RefreshCw
+                          className={`h-3 w-3 ${
+                            testingDb === acc.key ? "animate-spin" : ""
+                          }`}
+                        />{" "}
+                        {testingDb === acc.key
+                          ? "Testing..."
+                          : "Test Connection"}
                       </Button>
                     </div>
                     <div

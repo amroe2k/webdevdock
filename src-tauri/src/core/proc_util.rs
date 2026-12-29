@@ -21,6 +21,7 @@ pub fn run_hidden_output(
 ) -> Result<(bool, String, String), String> {
     let mut cmd = Command::new(exe);
     cmd.args(args);
+    cmd.stdin(Stdio::null());
     if let Some(dir) = work_dir {
         cmd.current_dir(dir);
     }
@@ -53,6 +54,7 @@ pub fn spawn_detached(
 ) -> Result<u32, String> {
     let mut cmd = Command::new(exe);
     cmd.args(args);
+    cmd.stdin(Stdio::null());
     if let Some(dir) = work_dir {
         cmd.current_dir(dir);
     }

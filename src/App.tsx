@@ -835,6 +835,34 @@ export default function App() {
               }
             }}
               onShowLogs={handleOpenProjectLogs}
+              onEnsureDatabase={async (project) => {
+                if (!project.db || project.db.toLowerCase() === "none") return;
+                const label = project.db.toUpperCase();
+                toast.info(`Checking ${label} Database...`, {
+                  description: `Memastikan database untuk '${project.name}' tersedia...`,
+                });
+                try {
+                  const res = await bridge.createDatabase(
+                    project.db,
+                    project.name
+                  );
+                  if (res.success) {
+                    if (res.existed) {
+                      toast.info(`${label} Database Ready`, {
+                        description: res.message,
+                      });
+                    } else {
+                      toast.success(`${label} Database Created`, {
+                        description: res.message,
+                      });
+                    }
+                  } else {
+                    showErrorToast(`${label} Database Failed`, res.message);
+                  }
+                } catch (err) {
+                  showErrorToast(`${label} Database Failed`, String(err));
+                }
+              }}
             />
         </div>
 
@@ -976,8 +1004,8 @@ export default function App() {
               showErrorToast("Error Saving Settings", res.message);
             }
           }}
-          onTestConnection={async (dbType) => {
-            const res = await bridge.testDbConnection(dbType);
+          onTestConnection={async (dbType, opts) => {
+            const res = await bridge.testDbConnection(dbType, opts);
             handleActionResult(`Test ${dbType.toUpperCase()}`, res);
           }}
           onEditHosts={() => handleOpenFileEditor("hosts")}

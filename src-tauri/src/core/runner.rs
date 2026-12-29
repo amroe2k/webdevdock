@@ -63,15 +63,84 @@ pub fn is_tracked_pid_active(ws: &WorkspacePaths, name: &str) -> bool {
 }
 
 fn resolve_node_exe(ws: &WorkspacePaths) -> PathBuf {
-    if let Ok(found) = which::which("node") {
-        return found;
-    }
     let bin_name = if cfg!(windows) { "node.exe" } else { "node" };
     let local = ws.bin_dir.join("nodejs").join(bin_name);
     if local.exists() {
         return local;
     }
+    if let Ok(found) = which::which("node") {
+        return found;
+    }
     PathBuf::from("node")
+}
+
+pub fn resolve_npm_exe(ws: &WorkspacePaths) -> PathBuf {
+    let npm_name = if cfg!(windows) { "npm.cmd" } else { "npm" };
+    let node_exe = resolve_node_exe(ws);
+    if let Some(parent) = node_exe.parent() {
+        let sibling = parent.join(npm_name);
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    let local = ws.bin_dir.join("nodejs").join(npm_name);
+    if local.is_file() {
+        return local;
+    }
+    if let Ok(found) = which::which("npm") {
+        return found;
+    }
+    PathBuf::from(npm_name)
+}
+
+pub fn run_npm_install(ws: &WorkspacePaths, dir: &Path) -> Result<(), String> {
+    if !dir.join("package.json").is_file() {
+        return Err(format!("package.json tidak ditemukan di {}", dir.display()));
+    }
+    let node_exe = resolve_node_exe(ws);
+    let npm_exe = resolve_npm_exe(ws);
+    let env = proc_util::env_with_prepended_path(HashMap::new(), &node_exe);
+    let (ok, out, err) = proc_util::run_hidden_output(
+        &npm_exe,
+        &["install", "--no-audit", "--no-fund"],
+        Some(dir),
+        Some(&env),
+    )
+    .map_err(|e| format!("Gagal menjalankan npm install di {}: {e}", dir.display()))?;
+
+    if ok {
+        return Ok(());
+    }
+    let detail = if !err.trim().is_empty() {
+        err.lines()
+            .filter(|l| !l.trim().is_empty())
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        out.lines()
+            .filter(|l| !l.trim().is_empty())
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Err(format!(
+        "npm install gagal di {}: {}",
+        dir.display(),
+        if detail.is_empty() {
+            "periksa koneksi internet / npm".to_string()
+        } else {
+            detail
+        }
+    ))
 }
 
 fn resolve_cargo_exe(ws: &WorkspacePaths) -> PathBuf {
@@ -157,7 +226,24 @@ fn find_node_bin(work_dir: &Path, project_root: &Path, parts: &[&str]) -> Option
     None
 }
 
+fn ensure_node_bin(
+    ws: &WorkspacePaths,
+    dir: &Path,
+    project_root: &Path,
+    parts: &[&str],
+) -> Result<Option<PathBuf>, String> {
+    if let Some(found) = find_node_bin(dir, project_root, parts) {
+        return Ok(Some(found));
+    }
+    if dir.join("package.json").is_file() {
+        run_npm_install(ws, dir)?;
+        return Ok(find_node_bin(dir, project_root, parts));
+    }
+    Ok(None)
+}
+
 fn detect_node_entry(
+    ws: &WorkspacePaths,
     name: &str,
     dir: &Path,
     project_root: &Path,
@@ -186,7 +272,8 @@ fn detect_node_entry(
     let mut node_env = "production".to_string();
 
     if has_dep("next") {
-        let Some(next_bin) = find_node_bin(dir, project_root, &["next", "dist", "bin", "next"])
+        let Some(next_bin) =
+            ensure_node_bin(ws, dir, project_root, &["next", "dist", "bin", "next"])?
         else {
             return Err(format!(
                 "Next.js tidak ditemukan di {name}. Jalankan 'npm install' di folder proyek terlebih dahulu."
@@ -216,13 +303,15 @@ fn detect_node_entry(
         if ssr_entry.exists() {
             script_path = Some(ssr_entry);
         } else {
-            let Some(astro_bin) = find_node_bin(dir, project_root, &["astro", "astro.js"]) else {
+            let Some(astro_bin) =
+                ensure_node_bin(ws, dir, project_root, &["astro", "astro.js"])?
+            else {
                 return Err(format!(
                     "Astro tidak ditemukan di {name}. Jalankan 'npm install' di folder proyek terlebih dahulu."
                 ));
             };
             script_path = Some(astro_bin);
-            let allowed = format!("{name}.test,localhost,127.0.0.1");
+            let allowed = format!("{},localhost,127.0.0.1", projects::project_subdomain(name));
             if dir.join("dist").join("index.html").exists() {
                 args = vec![
                     "preview".into(),
@@ -247,7 +336,9 @@ fn detect_node_entry(
             }
         }
     } else if has_dep("vite") && (start_script.is_empty() || start_script.contains("vite")) {
-        let Some(vite_bin) = find_node_bin(dir, project_root, &["vite", "bin", "vite.js"]) else {
+        let Some(vite_bin) =
+            ensure_node_bin(ws, dir, project_root, &["vite", "bin", "vite.js"])?
+        else {
             return Err(format!(
                 "Vite tidak ditemukan di {}. Jalankan 'npm install' di folder tersebut terlebih dahulu.",
                 dir.display()
@@ -270,7 +361,7 @@ fn detect_node_entry(
     } else if !start_script.is_empty() {
         if start_script.contains("next") {
             if let Some(next_bin) =
-                find_node_bin(dir, project_root, &["next", "dist", "bin", "next"])
+                ensure_node_bin(ws, dir, project_root, &["next", "dist", "bin", "next"])?
             {
                 script_path = Some(next_bin);
                 args = vec![
@@ -503,20 +594,41 @@ fn match_sub_apps_for_vhost_ports(
     matched
 }
 
-fn read_env_node_port(project_path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(project_path.join(".env_origin")).ok()?;
+fn read_env_origin_map(project_path: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(raw) = fs::read_to_string(project_path.join(".env_origin")) else {
+        return map;
+    };
     for line in raw.lines() {
         if let Some((k, v)) = line.split_once('=') {
-            let key = k.trim();
-            if key.eq_ignore_ascii_case("NODE_PORT") {
-                let val = v.trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
+            let key = k.trim().to_uppercase();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                map.insert(key, val.to_string());
             }
         }
     }
-    None
+    map
+}
+
+fn read_env_node_port(project_path: &Path) -> Option<String> {
+    read_env_origin_map(project_path).get("NODE_PORT").cloned()
+}
+
+/// Returns true when a project directory has no user source files yet
+/// (only WebDevDock metadata like `.env_origin` or dotfiles).
+fn is_project_dir_empty_for_scaffold(project_path: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(project_path) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if fname.starts_with('.') || fname.eq_ignore_ascii_case("ssl") {
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
 fn wait_port_closed(port: u16, timeout: Duration) -> bool {
@@ -899,6 +1011,36 @@ pub fn start_project(
     let out_log = log_dir.join(format!("{name}-out.log"));
     let err_log = log_dir.join(format!("{name}-error.log"));
 
+    // Auto-scaffold starter files if the project was created without starter files
+    // (empty folder containing only .env_origin) and its framework is a proxy runtime.
+    if is_project_dir_empty_for_scaffold(project_path) {
+        let env_meta = read_env_origin_map(project_path);
+        if let Some(raw_fw) = env_meta.get("FRAMEWORK") {
+            let fw = match raw_fw.to_uppercase().as_str() {
+                "REACT" => "React",
+                "NODE" => "Node",
+                "ASTRO" => "Astro",
+                "GO" => "Go",
+                "RUST" => "Rust",
+                _ => "",
+            };
+            if projects::is_proxy_framework(fw) {
+                let db = env_meta.get("DB_CONNECTION").map(String::as_str).unwrap_or("");
+                let db_port = env_meta.get("DB_PORT").map(String::as_str).unwrap_or("");
+                let _ = projects::scaffold_runtime_project(
+                    ws,
+                    fw,
+                    name,
+                    project_path,
+                    &effective_port,
+                    db,
+                    db_port,
+                    true,
+                )?;
+            }
+        }
+    }
+
     let is_rust = project_path.join("Cargo.toml").exists();
     let is_go = project_path.join("go.mod").exists();
 
@@ -965,7 +1107,7 @@ pub fn start_project(
                 launched_ports.push(*sub_port);
                 continue;
             }
-            match detect_node_entry(name, sub_dir, project_path, &sub_port_str) {
+            match detect_node_entry(ws, name, sub_dir, project_path, &sub_port_str) {
                 Ok(Some(entry)) => {
                     match spawn_node_service(ws, sub_dir, &entry, &sub_port_str, &out_log, &err_log)
                     {
@@ -1018,12 +1160,12 @@ pub fn start_project(
     } else {
         // Single-service Node / Next.js / Astro / React (Vite) with monorepo sub-app fallback
         let mut work_dir = project_path.to_path_buf();
-        let mut entry = detect_node_entry(name, &work_dir, project_path, &effective_port)?;
+        let mut entry = detect_node_entry(ws, name, &work_dir, project_path, &effective_port)?;
 
         if entry.is_none() {
             if let Some(sub_dir) = find_monorepo_sub_app(name, project_path, &effective_port) {
                 work_dir = sub_dir;
-                entry = detect_node_entry(name, &work_dir, project_path, &effective_port)?;
+                entry = detect_node_entry(ws, name, &work_dir, project_path, &effective_port)?;
             }
         }
 
@@ -1269,5 +1411,66 @@ mod tests {
         assert!(!platform::is_local_port_open(6612));
         assert!(!platform::is_local_port_open(6613));
         assert!(!platform::is_local_port_open(6614));
+    }
+
+    #[test]
+    fn auto_scaffolds_empty_node_project_on_start() {
+        let root = std::env::temp_dir().join(format!(
+            "webdevdock_autoscaffold_node_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let proj = root.join("www").join("Demo Empty Node");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            proj.join(".env_origin"),
+            "PROJECT_NAME=Demo Empty Node\nSUBDOMAIN=demo-empty-node.test\nFRAMEWORK=Node\nNODE_PORT=17991\nDB_CONNECTION=none\n",
+        )
+        .unwrap();
+
+        assert!(is_project_dir_empty_for_scaffold(&proj));
+
+        let ws = WorkspacePaths::from_base_dir(root.clone());
+        let res = start_project(&ws, "Demo Empty Node", &proj, "17991");
+        let _ = stop_project(&ws, "Demo Empty Node", &proj, "17991");
+
+        assert!(res.is_ok(), "start_project should auto-scaffold & start Node project: {res:?}");
+        assert!(proj.join("package.json").is_file());
+        assert!(proj.join("server.js").is_file());
+        assert!(!is_project_dir_empty_for_scaffold(&proj));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "Live integration smoke test repairing & starting ExamDigital Pro"]
+    fn live_repair_and_start_examdigital_pro() {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("Local-Server root")
+            .to_path_buf();
+        let ws = WorkspacePaths::from_base_dir(base);
+        let dir = ws.www_dir.join("ExamDigital Pro");
+        if !dir.is_dir() {
+            return;
+        }
+
+        let fix_res = projects::fix_project(&ws, "ExamDigital Pro", "React", "none", "7711", "pgsql");
+        println!("FIX_RES: {fix_res:?}");
+        assert!(fix_res.success, "fix_project failed: {}", fix_res.message);
+
+        let start_res = start_project(&ws, "ExamDigital Pro", &dir, "7711");
+        println!("START_RES: {start_res:?}");
+        assert!(start_res.is_ok(), "start_project failed: {start_res:?}");
+        assert!(
+            platform::is_local_port_open(7711),
+            "ExamDigital Pro Vite port 7711 should be listening"
+        );
+
+        let stop_res = stop_project(&ws, "ExamDigital Pro", &dir, "7711");
+        println!("STOP_RES: {stop_res:?}");
+        assert!(stop_res.is_ok(), "stop_project failed: {stop_res:?}");
+        assert!(!platform::is_local_port_open(7711));
     }
 }

@@ -34,6 +34,22 @@ const isProxyFw = (fw: string) =>
   fw === "Rust" ||
   fw === "Go";
 
+const toPreviewDomain = (raw: string) => {
+  const cleaned = raw
+    .trim()
+    .replace(/\.test$/i, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `${cleaned || "project"}.test`;
+};
+
+const toPreviewDbName = (raw: string) => {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, "").toLowerCase();
+  if (!cleaned) return "";
+  return `db_${cleaned}`.slice(0, 63);
+};
+
 interface CreateProjectDialogProps {
   open: boolean;
   theme: "dark" | "light";
@@ -127,13 +143,24 @@ export const CreateProjectDialog = memo(function CreateProjectDialog({
             <Label htmlFor="name" className="text-right">
               Name
             </Label>
-            <Input
-              id="name"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className={`col-span-3 focus:border-blue-500 ${fieldCls}`}
-              placeholder="myproject"
-            />
+            <div className="col-span-3 space-y-1">
+              <Input
+                id="name"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                className={`focus:border-blue-500 ${fieldCls}`}
+                placeholder="myproject"
+              />
+              {form.name.trim() && (
+                <p
+                  className={`text-[11px] font-mono truncate ${
+                    theme === "dark" ? "text-neutral-400" : "text-neutral-500"
+                  }`}
+                >
+                  https://{toPreviewDomain(form.name)}
+                </p>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-4 items-center gap-4">
             <Label className="text-right">Framework</Label>
@@ -200,20 +227,31 @@ export const CreateProjectDialog = memo(function CreateProjectDialog({
           )}
           <div className="grid grid-cols-4 items-center gap-4">
             <Label className="text-right">DB</Label>
-            <Select
-              value={form.db}
-              onValueChange={(v) => setForm({ ...form, db: v })}
-            >
-              <SelectTrigger className={`col-span-3 ${fieldCls}`}>
-                <SelectValue placeholder="Database" />
-              </SelectTrigger>
-              <SelectContent className={fieldCls}>
-                <SelectItem value="mysql">MySQL</SelectItem>
-                <SelectItem value="pgsql">PostgreSQL</SelectItem>
-                <SelectItem value="mongodb">MongoDB</SelectItem>
-                <SelectItem value="none">None</SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="col-span-3 space-y-1">
+              <Select
+                value={form.db}
+                onValueChange={(v) => setForm({ ...form, db: v })}
+              >
+                <SelectTrigger className={fieldCls}>
+                  <SelectValue placeholder="Database" />
+                </SelectTrigger>
+                <SelectContent className={fieldCls}>
+                  <SelectItem value="mysql">MySQL</SelectItem>
+                  <SelectItem value="pgsql">PostgreSQL</SelectItem>
+                  <SelectItem value="mongodb">MongoDB</SelectItem>
+                  <SelectItem value="none">None</SelectItem>
+                </SelectContent>
+              </Select>
+              {form.db !== "none" && toPreviewDbName(form.name) && (
+                <p
+                  className={`text-[11px] font-mono truncate ${
+                    theme === "dark" ? "text-neutral-400" : "text-neutral-500"
+                  }`}
+                >
+                  Auto-create DB: {toPreviewDbName(form.name)}
+                </p>
+              )}
+            </div>
           </div>
         </div>
         <DialogFooter className="gap-3 sm:gap-3">

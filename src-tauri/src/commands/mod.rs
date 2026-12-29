@@ -8,7 +8,8 @@ use crate::config::WorkspacePaths;
 use crate::core::metrics::MetricsCollector;
 use crate::core::projects;
 use crate::models::{
-    ActionResult, FileReadResult, FullSystemStatus, Project, ProjectLogs, SettingsV2, WorkspaceInfo,
+    ActionResult, DbCreateResult, DbCredentials, FileReadResult, FullSystemStatus, Project,
+    ProjectLogs, SettingsV2, WorkspaceInfo,
 };
 use crate::platform;
 
@@ -558,12 +559,50 @@ pub async fn generate_project_ssl(
 }
 
 #[tauri::command]
-pub fn test_db_connection(db_type: String) -> ActionResult {
-    ActionResult {
-        success: false,
-        implemented: false,
-        message: format!("Test koneksi {db_type} dijadwalkan pada Fase 5."),
-    }
+pub async fn create_database(
+    state: State<'_, AppState>,
+    db_type: String,
+    db_name: String,
+) -> Result<DbCreateResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::db::create_database_action(&ws, &db_type, &db_name)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
+}
+
+#[tauri::command]
+pub async fn test_db_connection(
+    state: State<'_, AppState>,
+    db_type: String,
+    host: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    pass: Option<String>,
+    bin_path: Option<String>,
+) -> Result<ActionResult, String> {
+    let ws = state.workspace.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let override_creds = if host.is_some() || user.is_some() || pass.is_some() {
+            let saved = ws.load_settings();
+            let base = match db_type.trim().to_lowercase().as_str() {
+                "pgsql" | "postgres" | "postgresql" => saved.db_credentials.pgsql,
+                "mongodb" | "mongo" => saved.db_credentials.mongodb,
+                _ => saved.db_credentials.mysql,
+            };
+            Some(DbCredentials {
+                host: host.unwrap_or(base.host),
+                user: user.unwrap_or(base.user),
+                pass: pass.unwrap_or(base.pass),
+            })
+        } else {
+            None
+        };
+        crate::core::db::test_connection_action(&ws, &db_type, override_creds, port, bin_path)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
 }
 
 #[tauri::command]

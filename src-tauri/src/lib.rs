@@ -176,6 +176,7 @@ pub fn run() {
             commands::fix_project,
             commands::generate_root_ca,
             commands::generate_project_ssl,
+            commands::create_database,
             commands::test_db_connection,
             commands::setup_composer,
             commands::setup_nvm,

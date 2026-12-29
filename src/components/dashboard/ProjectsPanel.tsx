@@ -61,7 +61,13 @@ interface ProjectsPanelProps {
     action: "start" | "stop" | "restart"
   ) => void;
   onShowLogs: (project: Project) => void;
+  onEnsureDatabase?: (project: Project) => void;
 }
+
+const toSanitizedDbName = (raw: string) => {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_]/g, "").toLowerCase();
+  return cleaned ? `db_${cleaned}`.slice(0, 63) : "";
+};
 
 const isProxyFw = (fw?: string) =>
   fw === "Node" ||
@@ -129,6 +135,7 @@ export const ProjectsPanel = memo(function ProjectsPanel({
   onFixProject,
   onToggleRuntime,
   onShowLogs,
+  onEnsureDatabase,
 }: ProjectsPanelProps) {
   const [currentPage, setCurrentPage] = useState(1);
 
@@ -452,12 +459,30 @@ export const ProjectsPanel = memo(function ProjectsPanel({
                         <span className="text-[9px] uppercase tracking-wider opacity-40 font-bold">
                           Database
                         </span>
-                        <div className="flex items-center gap-1.5">
-                          <Database className="h-3 w-3 text-yellow-500" />
-                          <span className="text-[11px] font-mono font-bold truncate">
-                            {project.db || "None"}
-                          </span>
-                        </div>
+                        {project.db &&
+                        project.db.toLowerCase() !== "none" &&
+                        onEnsureDatabase ? (
+                          <button
+                            type="button"
+                            onClick={() => onEnsureDatabase(project)}
+                            title={`Pastikan / buat database '${toSanitizedDbName(
+                              project.name
+                            )}' di ${project.db.toUpperCase()}`}
+                            className="flex items-center gap-1.5 text-left hover:text-yellow-400 transition-colors cursor-pointer"
+                          >
+                            <Database className="h-3 w-3 text-yellow-500 shrink-0" />
+                            <span className="text-[11px] font-mono font-bold truncate">
+                              {project.db.toUpperCase()}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Database className="h-3 w-3 text-yellow-500" />
+                            <span className="text-[11px] font-mono font-bold truncate">
+                              {project.db || "None"}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       {isProxyFw(project.framework) && (
@@ -783,10 +808,26 @@ export const ProjectsPanel = memo(function ProjectsPanel({
                         </Badge>
                       )}
                     </div>
-                    {project.db && project.db !== "None" && (
+                    {project.db && project.db.toLowerCase() !== "none" && (
                       <Badge
                         variant="outline"
+                        onClick={
+                          onEnsureDatabase
+                            ? () => onEnsureDatabase(project)
+                            : undefined
+                        }
+                        title={
+                          onEnsureDatabase
+                            ? `Pastikan / buat database '${toSanitizedDbName(
+                                project.name
+                              )}' di ${project.db.toUpperCase()}`
+                            : undefined
+                        }
                         className={`text-[9px] px-1.5 py-0 font-bold flex items-center gap-1 shrink-0 ${
+                          onEnsureDatabase
+                            ? "cursor-pointer hover:border-yellow-400/60"
+                            : ""
+                        } ${
                           theme === "dark"
                             ? "bg-yellow-500/10 text-yellow-500 border-yellow-500/20"
                             : "bg-yellow-50 text-yellow-700 border-yellow-100"
